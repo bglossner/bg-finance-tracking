@@ -28,7 +28,7 @@ async function main() {
     ...options, report, warn, setStartingBalance: values['set-starting-balance'],
     showBalanceDifference: process.stdout.isTTY,
     acceptedExtensions: values['qfx-only'] ? ['.qfx'] : values['qfx-or-bank-csv'] ? ['.qfx', '.csv'] : undefined,
-    allowChaseCsv: !values['qfx-or-bank-csv'],
+    acceptReader: values['qfx-or-bank-csv'] ? (bank, extension) => bank !== 'chase' || extension !== '.csv' : undefined,
     minimumAgeSeconds: integerSetting('BGFIN_MIN_FILE_AGE_SECONDS', 10),
     staleDays: integerSetting('BGFIN_STALE_DAYS', 10),
   }));

@@ -21,6 +21,7 @@ interface AccountRoute {
 }
 
 export type Routes = ReadonlyMap<string, AccountRoute>;
+export type ReaderFilter = (bank: Bank, extension: StatementExtension) => boolean;
 export type RoutedStatement = ParsedStatement<ImportRow> & {
   alias: string;
   extension: StatementExtension;
@@ -59,12 +60,14 @@ export function statementExtension(path: string): StatementExtension | undefined
 
 export function matchStatement(
   routes: Routes, path: string, contents: Buffer, extension: StatementExtension, alias?: string,
+  acceptReader: ReaderFilter = () => true,
 ): string {
   const last4 = extension === '.csv' ? undefined : ofxAccountSuffix(contents);
   if (alias !== undefined) {
     const route = routes.get(alias);
     if (!route) throw new Error('Unknown account alias.');
     if (!readerFor(route.bank, extension)) throw new Error('Unsupported file extension for the selected account bank.');
+    if (!acceptReader(route.bank, extension)) throw new Error('Unsupported file extension.');
     if (last4 !== undefined && route.last4 !== last4) throw new Error('Statement account conflicts with the selected alias.');
     return alias;
   }
@@ -74,8 +77,10 @@ export function matchStatement(
   const filename = basename(path);
   const matches = [...routes].filter(([, route]) => readerFor(route.bank, extension) &&
     (matchesGlob(filename, route.filename) || (last4 !== undefined && route.last4 === last4)));
-  if (matches.length !== 1) throw new Error(matches.length ? 'Ambiguous statement account.' : 'Unmatched statement account.');
-  const [matchedAlias, route] = matches[0];
+  const eligible = matches.filter(([, route]) => acceptReader(route.bank, extension));
+  if (matches.length && !eligible.length) throw new Error('Unsupported file extension.');
+  if (eligible.length !== 1) throw new Error(eligible.length ? 'Ambiguous statement account.' : 'Unmatched statement account.');
+  const [matchedAlias, route] = eligible[0];
   if (last4 !== undefined && route.last4 !== last4) throw new Error('Statement account conflicts with the filename match.');
   return matchedAlias;
 }

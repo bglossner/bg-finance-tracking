@@ -3,7 +3,7 @@ import { constants, type Stats } from 'node:fs';
 import { lstat, mkdtemp, open, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { StartingBalanceError, type ImportResult, type ImportRow, type StatementImport } from './actual.js';
-import { matchStatement, readStatement, statementExtension, statementHash, type RoutedStatement, type Routes } from './importers/reader-registry.js';
+import { matchStatement, readStatement, statementExtension, statementHash, type ReaderFilter, type RoutedStatement, type Routes } from './importers/reader-registry.js';
 import { InvalidStatement, type StatementExtension } from './importers/source-adapter.js';
 import { nextExportWindow } from './state/export-window.js';
 import {
@@ -28,7 +28,7 @@ interface Options extends ImportOptions {
   minimumAgeSeconds: number;
   staleDays: number;
   acceptedExtensions?: readonly StatementExtension[];
-  allowChaseCsv?: boolean;
+  acceptReader?: ReaderFilter;
   readStatement?: typeof readStatement;
 }
 
@@ -204,13 +204,12 @@ async function prepare(candidate: Candidate, options: Options, blocked: Set<stri
   }
   let alias: string;
   try {
-    alias = matchStatement(options.routes, candidate.path, contents, extension, candidate.alias);
+    alias = matchStatement(options.routes, candidate.path, contents, extension, candidate.alias, options.acceptReader);
   } catch (error) {
     // Matcher messages are fixed strings and contain no statement values.
     return error instanceof Error ? error.message : 'Statement could not be routed.';
   }
   const { bank } = options.routes.get(alias)!;
-  if (extension === '.csv' && bank === 'chase' && options.allowChaseCsv === false) return 'Unsupported file extension.';
   try {
     const parsed = await (options.readStatement ?? readStatement)(contents, extension, bank);
     return { ...candidate, ...parsed, alias, extension, ...dates(parsed.rows), hash: statementHash(contents) };

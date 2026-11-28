@@ -318,16 +318,18 @@ test('real intake accepts SoFi CSV by glob or alias and pending-only files leave
   const env = await setup(t);
   const sofiRoutes = parseAccounts(JSON.stringify({
     checking: { actualAccount: 'Imaginary SoFi', last4: '0001', filename: 'SoFi0001_Activity*.csv', bank: 'sofi' },
-    chase: { actualAccount: 'Imaginary Chase', last4: '0002', filename: 'Chase*.csv' },
+    chase: { actualAccount: 'Imaginary Chase', last4: '0002', filename: '*.csv' },
   }));
-  const options = { ...env.options, routes: sofiRoutes, acceptedExtensions: ['.qfx', '.csv'] as const,
-    allowChaseCsv: false, readStatement: undefined };
+  const options: Parameters<typeof runInbox>[0] = { ...env.options, routes: sofiRoutes, acceptedExtensions: ['.qfx', '.csv'] as const,
+    acceptReader: (bank, extension) => bank !== 'chase' || extension !== '.csv', readStatement: undefined };
   await env.drop('Chase-rejected.csv', 'synthetic csv');
+  await privateDirectory(join(env.inbox, 'chase'));
+  await env.drop('chase/Chase-rejected-explicit.csv', 'synthetic csv');
   const exportFile = await fixture('sofi-synthetic.csv');
   const pendingOnly = exportFile.toString().split('\n').slice(0, 2).join('\n');
   await env.drop('SoFi0001_Activity_pending.csv', pendingOnly);
   assert.equal(await runInbox(options), true);
-  assert.deepEqual(await env.reasons(), ['Unsupported file extension.\n']);
+  assert.deepEqual(await env.reasons(), ['Unsupported file extension.\n', 'Unsupported file extension.\n']);
   assert.ok(env.reports.includes('checking: skipped pending: 1'));
   assert.equal((await loadAccounts(env.state, options.warn)).has('checking'), false);
   assert.deepEqual(env.calls, []);

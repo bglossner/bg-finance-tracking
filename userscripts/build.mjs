@@ -2,12 +2,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const directory = new URL('./', import.meta.url);
 const read = path => readFileSync(new URL(path, directory), 'utf8');
-const bundle = path => read(path).replace(/^export /gm, '').trimEnd().replace(/^(?=.)/gm, '  ');
+const bundle = path => read(path).replace(/^import .+\n/gm, '').replace(/^export /gm, '').trimEnd().replace(/^(?=.)/gm, '  ');
 const core = read('core.js').trimEnd();
 const check = process.argv.includes('--check');
 const builds = [
   ['chase', 'chase-qfx-download.user.js'],
   ['sofi', 'sofi-csv-download.user.js', ['../src/importers/sofi-columns.js', '../src/importers/money.js']],
+  ['bofa', 'bofa-csv-download.user.js', ['../src/importers/money.js', '../src/importers/bofa-csv.js']],
 ];
 
 for (const [bank, filename, modules = []] of builds) {

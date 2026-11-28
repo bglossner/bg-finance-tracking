@@ -50,18 +50,18 @@ Never commit real financial data or credentials. Keep exports, local account map
 
 ## Statement imports
 
-Install the Chase QFX or SoFi CSV userscript to download activity from the signed-in dashboard. [Userscript setup](userscripts/README.md)
+Install the Chase QFX, SoFi CSV or Bank of America CSV userscript to download activity from the signed-in dashboard. [Userscript setup](userscripts/README.md)
 
 For private browser capture analysis, see the [Chase HAR skeleton guide](tools/HAR_SKELETON.md).
 
 Copy `config/accounts.example.json` to `config/accounts.json` and set each alias's
 `actualAccount` to a unique open Actual account name or its ID. `last4` matches a
 QFX/OFX account suffix and `filename` is a case-sensitive glob for the basename.
-Set `"bank": "sofi"` on SoFi aliases. An omitted `bank` defaults to `chase`.
-Chase supports QFX, OFX and Chase CSV. SoFi uses its own CSV format.
+Set `"bank": "sofi"` or `"bank": "bofa"` on those aliases. An omitted `bank` defaults to `chase`.
+Chase supports QFX, OFX and Chase CSV. SoFi and BofA use their own CSV formats.
 A conflicting or ambiguous automatic match fails. `--account` selects a known
-alias explicitly and must agree with any QFX/OFX account suffix. A statement
-without an account ID requires an explicit alias.
+alias explicitly and must agree with any QFX/OFX account suffix. QFX/OFX
+without an account ID requires an explicit alias. CSV intake can match a basename glob.
 
 ```sh
 docker build -t bgfin-job -f ops/docker/Dockerfile.job .
@@ -133,6 +133,41 @@ file. If that was the first import with posted rows, use an explicit reset when 
 later export supplies a valid balance. A pending-only export does not advance the
 import checkpoint.
 
+### Bank of America
+
+Create a separate Actual account for each deposit account or credit card. Copy
+the relevant BofA entries from the [example mapping](config/accounts.example.json)
+into the private `accounts.json`. Set `bank` to `bofa`, `actualAccount` to the
+target account, and `last4` and the glob suffix to the bank account's last four
+digits. The optional `family` (`deposit` or `card`) checks the CSV layout.
+The CSV has no account identifier. Use the generated
+`BofA<last4>_Activity_<from>_<to>.csv` name or drop the file into `inbox/<alias>/`.
+Use the alias folder if multiple accounts share a suffix.
+
+Deposit CSV has `Date,Description,Amount,Running Bal.` and may include a balance
+summary and opening-balance row. The importer skips the opening row as a
+transaction. Reconciliation uses `Ending balance as of …` and its date. For
+an undated ending balance it uses the latest posting date. Without an ending
+balance it uses the latest day's running balance when the order can establish a
+unique close. Deposit credits are positive and debits are negative.
+
+Card CSV has `Posted Date,Reference Number,Payee,Address,Amount`. The scrubbed
+sample has both signs, with more negatives than positives. The importer keeps
+the signs as supplied and expects purchases to be negative and payments and
+refunds positive. Confirm a known purchase and payment on the first signed-in
+export. Each card row uses `bofa:card:<reference>` and requires a nonzero
+digit string unique within the file. Card balances are checked manually. The
+card CSV and statement picker expose no dated ledger balance, and the captured
+account overview's balance and deposit API balance fields do not establish one.
+
+Neither native CSV includes a status column. The BofA userscript converts only
+`Completed` deposit activity, and the card CSV uses posted dates. Deposit IDs
+hash the ISO date, signed cents and normalized description with a one-based
+occurrence index. Use whole-day overlaps to retain every identical posting.
+Edited descriptions can create new IDs. Before mixing bank-native and
+userscript deposit exports, compare their descriptions for the same postings.
+[BofA userscript setup](userscripts/README.md#install-bank-of-america-in-tampermonkey)
+
 ## Drop-folder imports
 
 Set `BGFIN_DATA_DIR` to a dedicated absolute path outside every checkout. The
@@ -143,7 +178,7 @@ renamed or recreated account cannot match a stale name. Keep alias names free of
 numbers and other private details because aliases appear in the summary.
 
 1. Run the importer once to create the directories and print the first `next export from` date.
-2. Download Chase QFX or SoFi CSV from the printed date, inclusive. Drop or `scp` the finished file into `inbox/`. For an explicit route, create `inbox/<alias>/` with mode `700` and drop it there. When copying a file into the inbox, use a `.part` name and rename it after the copy completes.
+2. Download Chase QFX, SoFi CSV or BofA CSV from the printed date, inclusive. Drop or `scp` the finished file into `inbox/`. For an explicit route, create `inbox/<alias>/` with mode `700` and drop it there. When copying a file into the inbox, use a `.part` name and rename it after the copy completes.
 3. Run the importer again. Read each account's summary for counts and the next export date, and check the balance result. Check `quarantine/` and its `.reason.txt` files for rejected inputs. Files that fail to sync stay in the inbox for retry.
 
 The first successful import for an alias with no checkpoint sets its starting
@@ -282,10 +317,10 @@ bills where it is wanted and test delivery with a calendar reminder.
 
 ## Real budget setup (glossner)
 
-For setup on a Windows computer, follow the [Windows 11 and WSL 2 guide](WINDOWS_SETUP.md). For SoFi,
-create the deposit accounts and `bank: sofi` aliases as described above, and drop
-completed CSVs in the same private inbox. Rebuild `bgfin-job:real` from the updated
-checkout before the first SoFi import.
+For setup on a Windows computer, follow the [Windows 11 and WSL 2 guide](WINDOWS_SETUP.md).
+For SoFi or BofA, add the matching bank aliases above and drop completed CSVs
+in the same private inbox. Rebuild `bgfin-job:real` from the updated checkout
+before the first import for a newly supported bank.
 
 1. On the cloud desktop, run setup from the repository root. It requires
    Docker Compose v2.24.4 or later, `ss`, and `jq`.

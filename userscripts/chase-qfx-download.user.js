@@ -390,9 +390,10 @@
       const token = adapter.getSessionToken
         ? await adapter.getSessionToken(ctx, account)
         : undefined;
-      const response = await ctx.request(
-        adapter.buildDownloadRequest(account, from, to, token),
-      );
+      const response = adapter.fetchDownload
+        ? await adapter.fetchDownload(ctx, account, from, to)
+        : await ctx.request(adapter.buildDownloadRequest(account, from, to, token));
+      if (response === null) return { ok: false, reason: "unsupported-range" };
       const blob = await response.blob();
       const text = adapter.decodeResponse ? await adapter.decodeResponse(blob) : await blob.text();
       const result = adapter.validateResponse(text, account, from, to);
@@ -424,6 +425,8 @@
         case "no-statement":
         case "no-transactions":
           return "No transactions in this date range.";
+        case "unsupported-range":
+          return `${label} activity cannot cover this date range. No file was sent.`;
         case "status-error":
           return `${label} returned an error (code ${code}). No file was sent.`;
         case "wrong-family":

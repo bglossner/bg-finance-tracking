@@ -149,9 +149,11 @@ If WSL uses mirrored networking, IPv4 loopback is supported and the NAT-only `lo
 
 ## 5. Create the budget and import the first exports
 
-1. In the Windows browser, set the Actual server password, create the budget, and add separate Chase checking and credit card accounts with zero opening balances. Use the first date to import as the configured cutoff. The first successful QFX import with no checkpoint and a valid `LEDGERBAL` sets the starting balance automatically. [Actual reconciliation](https://actualbudget.org/docs/accounts/reconciliation/)
+For an existing setup, rebuild `bgfin-job:real` from the updated checkout before dropping SoFi files. The Docker command is in step 5 below.
+
+1. In the Windows browser, set the Actual server password, create the budget, and add each Chase and SoFi account separately with a zero opening balance. Use the first date to import as the configured cutoff. The first import with a valid statement balance sets the opening amount for an alias with no checkpoint. [Actual reconciliation](https://actualbudget.org/docs/accounts/reconciliation/)
 2. In Actual, open **Settings > Advanced** and copy the **Sync ID**. Open each account and take its account ID from the URL. Use a different ID for each alias. [Starting a budget](https://actualbudget.org/docs/getting-started/starting-fresh/) · [Actual account setup](https://actualbudget.org/docs/accounts/) · [Actual settings](https://actualbudget.org/docs/settings/#advanced-settings)
-3. In Ubuntu, edit the two private templates. In `actual.env`, fill in `ACTUAL_SERVER_PASSWORD`, `ACTUAL_BUDGET_SYNC_ID`, and `BGFIN_HISTORY_CUTOFF` (`YYYY-MM-DD`). Keep `ACTUAL_SERVER_URL=http://actual-server:5006` and `BGFIN_DOCKER_NETWORK=bgfin-real_default`. For an encrypted budget, add `ACTUAL_E2E_PASSWORD`. Enter one literal `KEY=value` per line, with the value immediately after `=` and without shell quotes. In `accounts.json`, replace each `actualAccount` placeholder, set each `last4` to the real four-digit suffix, and replace `XXXX` in each filename glob to match the corresponding Chase QFX basename.
+3. In Ubuntu, edit the two private templates. In `actual.env`, fill in `ACTUAL_SERVER_PASSWORD`, `ACTUAL_BUDGET_SYNC_ID`, and `BGFIN_HISTORY_CUTOFF` (`YYYY-MM-DD`). Keep `ACTUAL_SERVER_URL=http://actual-server:5006` and `BGFIN_DOCKER_NETWORK=bgfin-real_default`. For an encrypted budget, add `ACTUAL_E2E_PASSWORD`. Enter one literal `KEY=value` per line, with the value immediately after `=` and without shell quotes. In `accounts.json`, replace each `actualAccount` placeholder, set each `last4` to the real four-digit suffix, and replace `XXXX` in each filename glob to match the corresponding Chase QFX basename. For SoFi, copy only the needed `bank: sofi` aliases from the [example mapping](config/accounts.example.json) into the private config and set `actualAccount`, `last4`, and the matching suffix in `SoFi<last4>_Activity*.[cC][sS][vV]`.
 
    ```bash
    export BGFIN_REAL_ROOT="$HOME/.local/share/bg-finance-tracking/real"
@@ -161,10 +163,10 @@ If WSL uses mirrored networking, IPv4 loopback is supported and the NAT-only `lo
    jq -e 'type == "object"' "$BGFIN_REAL_ROOT/config/accounts.json" >/dev/null
    ```
 
-4. Download and drop each first QFX using the weekly routine below, starting from the cutoff date, inclusive. Optionally preview a single QFX offline inside Ubuntu. Run `ops/real/import.sh` and look for `balance check: matches as of` for each alias. Review pending or quarantined files before advancing the export window. [Single-file preview](README.md#real-budget-setup-glossner)
+4. Download and drop the first Chase QFX or SoFi CSV for each account using the weekly routine below, starting from the cutoff date, inclusive. Optionally preview a single statement offline inside Ubuntu. Run `ops/real/import.sh` and look for `balance check: matches as of` for each alias. Review pending or quarantined files before advancing the export window. [Single-file preview](README.md#real-budget-setup-glossner)
 
 5. To correct an existing account, open the updated checkout in Ubuntu and
-   rebuild the import image. Download a fresh QFX for the intended account and
+   rebuild the import image. Download a fresh statement with a valid balance for the intended account and
    drop it using section 6. Wait for the configured minimum file age, then
    run the reset for the alias. Repeat for the card with `chase-card`.
 
@@ -178,9 +180,9 @@ If WSL uses mirrored networking, IPv4 loopback is supported and the NAT-only `lo
    Expect `balance check: matches as of <date>`. An ambiguous starting balance
    requires reviewing the opening transactions in Actual before retrying.
 
-## 6. Drop Chase exports weekly
+## 6. Drop bank exports weekly
 
-1. In the Windows browser, sign in to Chase, open each account's **Activity**, and use its download option to save a completed **Quicken Web Connect (`.qfx`)** export into Windows Downloads. Export from the chosen start date, inclusive, through the newest available posted activity. Use a preset only if it covers that entire window and starts on or after the cutoff. The cutoff sets the first export date and the opening balance boundary. The importer processes all rows in the file, including any earlier dates. Leave the account pending if Chase offers no QFX for the needed date range.
+1. In the Windows browser, sign in to Chase, open each account's **Activity**, and use its download option to save a completed **Quicken Web Connect (`.qfx`)** export into Windows Downloads. Export from the chosen start date, inclusive, through the newest available posted activity. Use a preset only if it covers that entire window and starts on or after the cutoff. The cutoff sets the first export date and the opening balance boundary. The importer processes all rows in the file, including any earlier dates. Leave the account pending if Chase offers no QFX for the needed date range. For SoFi, install the [SoFi CSV userscript](userscripts/README.md#install-sofi-in-tampermonkey), open the signed-in SoFi banking dashboard and select **SoFi CSV**. Export whole days and include the prior overlap window. The importer counts non-posted rows as `skipped pending: N` and imports them once they appear as Posted in a later export.
 2. To read the next export dates privately, use this in Ubuntu. It subtracts three days from each account's successful checkpoint and uses the cutoff as the earliest date. An alias without a checkpoint starts at the cutoff. Check these dates before choosing the window for the next download.
 
    ```bash
@@ -199,14 +201,14 @@ If WSL uses mirrored networking, IPv4 loopback is supported and the NAT-only `lo
    done
    ```
 
-3. Use this WSL helper to copy one selected, completed QFX at a time from `C:\Users\<Windows-user>\Downloads` into the Linux inbox. Paste its WSL path at the prompt, for example `/mnt/c/Users/YourWindowsUser/Downloads/Chase1234_Activity.qfx`. Confirm the file covers the intended account and dates before dropping it. The copy uses a private `.part` file and publishes the final name by rename in the same directory. An existing name is preserved. If that happens, confirm which download belongs there or choose a distinct basename that still matches the account glob.
+3. Use this WSL helper to copy one completed QFX or SoFi CSV at a time from `C:\Users\<Windows-user>\Downloads` into the Linux inbox. Paste its WSL path at the prompt, for example `/mnt/c/Users/YourWindowsUser/Downloads/Chase1234_Activity.qfx`. Confirm the file covers the intended account and dates before dropping it. The copy uses a private `.part` file and publishes the final name by rename in the same directory. An existing name is preserved. If that happens, confirm which download belongs there or choose a distinct basename that still matches the account glob. For an explicit SoFi route, create `inbox/<alias>/` with mode `700` and use it as the destination, for example when suffixes collide.
 
    ```bash
    (
      set -e
      umask 077
-     read -r -p 'Completed QFX path under /mnt/c: ' src
-     case "$src" in /mnt/c/*.[qQ][fF][xX]) ;; *) echo 'Choose a completed QFX on C:.' >&2; exit 1 ;; esac
+     read -r -p 'Completed QFX or SoFi CSV path under /mnt/c: ' src
+     case "$src" in /mnt/c/*.[qQ][fF][xX]|/mnt/c/*.[cC][sS][vV]) ;; *) echo 'Choose a completed QFX or SoFi CSV on C:.' >&2; exit 1 ;; esac
      inbox="$HOME/.local/share/bg-finance-tracking/real/intake/inbox"
      part=$(mktemp -- "$inbox/.drop.XXXXXXXX.part")
      trap 'rm -f -- "$part"' EXIT
@@ -216,7 +218,7 @@ If WSL uses mirrored networking, IPv4 loopback is supported and the NAT-only `lo
    )
    ```
 
-4. Wait at least ten seconds since the last copy, or longer if `BGFIN_MIN_FILE_AGE_SECONDS` is higher. Let the next scheduled run pick it up, or run the following from Ubuntu. The import wrapper prints aggregate counts and each file's balance check. An interactive terminal shows the signed difference on a mismatch. The scheduled log records the status and date. A mismatch leaves the opening amount as it was and the import still succeeds. `status.sh` counts regular files in the inbox and quarantine, including `.reason.txt` files. Inspect quarantine locally, and retry sync failures after checking the server and pending input. Keep the original download until the import and balance check succeed. Reconcile transfers and card payments across both accounts in Actual. [Actual reconciliation](https://actualbudget.org/docs/accounts/reconciliation/) · [Actual transfers](https://actualbudget.org/docs/transactions/transfers/)
+4. Wait at least ten seconds since the last copy, or longer if `BGFIN_MIN_FILE_AGE_SECONDS` is higher. Let the next scheduled run pick it up, or run the following from Ubuntu. The import wrapper prints aggregate counts, each file's balance check, and SoFi pending counts. SoFi checks against the running balance on its newest posted date when the export establishes the final posting for that day. An interactive terminal shows the signed difference on a mismatch. The scheduled log records the status and date. A mismatch leaves the opening amount as it was and the import still succeeds. `status.sh` counts regular files in the inbox and quarantine, including `.reason.txt` files. Inspect quarantine locally, and retry sync failures after checking the server and pending input. Keep the original download until the import and balance check succeed. Reconcile transfers and card payments across both accounts in Actual. [Actual reconciliation](https://actualbudget.org/docs/accounts/reconciliation/) · [Actual transfers](https://actualbudget.org/docs/transactions/transfers/)
 
    ```bash
    cd "$HOME/github/bg-finance-tracking"

@@ -1,0 +1,104 @@
+// ==UserScript==
+// @name         SoFi CSV downloads
+// @description  Download checking and savings activity from the signed-in SoFi dashboard.
+// @version      1.0.0
+// @match        https://www.sofi.com/my/banking/accounts/
+// @grant        none
+// @noframes
+// @run-at       document-idle
+// ==/UserScript==
+
+  const origin = "https://www.sofi.com";
+  const dashboardPath = "/my/banking/accounts/";
+  const exportPath = "/money-transactions-hist-service/api/public/v1/accounts/transactions/export";
+  const apolloPrefix = /^\s*window\.APOLLO_STATE\s*=\s*/;
+  const pathId = /^[A-Za-z0-9_-]+$/;
+
+  function readAccounts(html) {
+    const stateScripts = [...html.querySelectorAll("head script:not([src])")]
+      .map((script) => script.textContent)
+      .filter((text) => apolloPrefix.test(text));
+    if (stateScripts.length !== 1) throw new Error("SoFi account data is unavailable.");
+    let state;
+    try {
+      state = JSON.parse(stateScripts[0].replace(apolloPrefix, "").replace(/;\s*$/, ""));
+    } catch {
+      throw new Error("SoFi account data has an unfamiliar shape.");
+    }
+    if (!state || typeof state !== "object" || Array.isArray(state))
+      throw new Error("SoFi account data has an unfamiliar shape.");
+    const accounts = new Map();
+    for (const account of Object.values(state)) {
+      const type = account?.__typename;
+      if (type !== "CheckingAccount" && type !== "SavingsAccount") continue;
+      const id = typeof account.id === "string" ? account.id :
+        Number.isSafeInteger(account.id) && account.id >= 0 ? String(account.id) : "";
+      const last4 = typeof account.accountNumber === "string" &&
+        /^[\dXx*• -]*(\d{4})$/.exec(account.accountNumber.trim())?.[1];
+      if (!pathId.test(id) || !last4) continue;
+      const kind = type === "CheckingAccount" ? "Checking" : "Savings";
+      const label = `${kind} …${last4}`;
+      if (accounts.has(id) && accounts.get(id).label !== label)
+        throw new Error("SoFi returned conflicting account details.");
+      accounts.set(id, { id, family: "deposit", last4, label });
+    }
+    return [...accounts.values()];
+  }
+
+  function readCsrfToken(cookie) {
+    const tokens = new Set(cookie.split(";").map((part) => part.trim())
+      .filter((part) => part.startsWith("SOFI_CSRF_COOKIE="))
+      .map((part) => part.slice("SOFI_CSRF_COOKIE=".length)));
+    if (tokens.size !== 1) throw new Error("SoFi did not supply a session token.");
+    const [token] = tokens;
+    if (!/^[\x21-\x7e]+$/.test(token)) throw new Error("SoFi did not supply a session token.");
+    return token;
+  }
+
+  const sofiAdapter = {
+    id: "sofi",
+    label: "SoFi",
+    origins: [origin],
+    formats: ["CSV"],
+    isReadyPage(location) {
+      return location.pathname === dashboardPath;
+    },
+    async listAccounts(ctx) {
+      const response = await ctx.request({ path: dashboardPath, method: "GET", allowSameOriginRedirect: true });
+      if (!response.ok) throw new Error("SoFi account list request failed.");
+      const accounts = readAccounts(ctx.parseHtml(await response.text()));
+      return Promise.all(accounts.map(async (account) => ({
+        ...account,
+        key: await hashAccountKey(account.id, "bgfin.sofi.v1."),
+      })));
+    },
+    getSessionToken() {
+      return readCsrfToken(document.cookie);
+    },
+    buildDownloadRequest(account, from, to, token) {
+      if (account.family !== "deposit" || typeof account.id !== "string" || !pathId.test(account.id) ||
+          !validRange(from, to) || typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) {
+        throw new Error("Invalid SoFi download request.");
+      }
+      const query = new URLSearchParams({ startDate: from, endDate: to });
+      return {
+        path: `${exportPath}/${account.id}?${query}`,
+        method: "GET",
+        headers: { Accept: "text/csv", "csrf-token": token },
+      };
+    },
+    validateResponse(text) {
+      return validateCsv(text, sofiCsvColumns);
+    },
+    filename(account, from, to) {
+      if (typeof account.last4 !== "string" || !/^\d{4}$/.test(account.last4) || !validRange(from, to))
+        throw new Error("Invalid account mask or download dates.");
+      return `SoFi${account.last4}_Activity_${from}_${to}.csv`;
+    },
+  };
+
+  if (typeof window === "undefined") {
+    if (typeof module !== "undefined") module.exports = { sofiAdapter, parseHtml, requestSameOrigin, readAccounts, readCsrfToken };
+    return;
+  }
+  mountPanel(sofiAdapter);

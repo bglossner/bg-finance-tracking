@@ -1,5 +1,3 @@
-  "use strict";
-
   function validDate(date) {
     if (typeof date !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date))
       return false;
@@ -252,6 +250,35 @@
     return { read, save };
   }
 
+  function parseHtml(text) {
+    return new DOMParser().parseFromString(text, "text/html");
+  }
+
+  function requestSameOrigin(origin, visit, { path, allowSameOriginRedirect, ...options }) {
+    const target = new URL(path, origin);
+    if (target.origin !== origin)
+      throw new Error("Export request must use the page origin.");
+    // Fetch's same-origin mode applies to every redirect hop.
+    return fetch(target, {
+      ...options,
+      mode: "same-origin",
+      credentials: "same-origin",
+      redirect: allowSameOriginRedirect === true ? "follow" : "error",
+      cache: "no-store",
+      signal: AbortSignal.any([visit, AbortSignal.timeout(30_000)]),
+    });
+  }
+
+  function validateCsv(text, columns) {
+    try {
+      const rows = readCsvTable(text, columns);
+      return rows.length ? { ok: true } : { ok: false, reason: "no-transactions" };
+    } catch (error) {
+      if (error instanceof InvalidCsv) return { ok: false, reason: "not-csv" };
+      throw error;
+    }
+  }
+
   function mountPanel(adapter) {
     const {
       id, label, origins, formats, delayMs = 700, retryOnRequestFailure = true,
@@ -277,19 +304,10 @@
     function context(visit) {
       return {
         signal: visit,
-        request({ path, ...options }) {
+        parseHtml,
+        request(spec) {
           if (!isActive(visit)) throw new Error("Export page is inactive.");
-          const target = new URL(path, location.origin);
-          if (target.origin !== location.origin)
-            throw new Error("Export request must use the page origin.");
-          return fetch(target, {
-            ...options,
-            mode: "same-origin",
-            credentials: "same-origin",
-            redirect: "error",
-            cache: "no-store",
-            signal: AbortSignal.any([visit, AbortSignal.timeout(30_000)]),
-          });
+          return requestSameOrigin(location.origin, visit, spec);
         },
       };
     }

@@ -13,6 +13,64 @@
 (() => {
   "use strict";
 
+  // @ts-check
+
+  // This module is also bundled into the userscripts. Keep it browser-compatible.
+  class InvalidCsv extends Error {}
+
+  /** @param {string} text @returns {string[][]} */
+  function parseCsv(text) {
+    const source = text.replace(/^\uFEFF/, '');
+    const rows = [];
+    let row = [];
+    let offset = 0;
+    while (offset < source.length) {
+      const start = offset;
+      while (source[offset] === ' ' || source[offset] === '\t') offset++;
+      let field = '';
+      const quoted = source[offset] === '"';
+      if (quoted) {
+        for (;;) {
+          const quote = source.indexOf('"', offset + 1);
+          if (quote === -1) throw new InvalidCsv('CSV has an unclosed quoted field.');
+          field += source.slice(offset + 1, quote);
+          offset = quote + 1;
+          if (source[offset] !== '"') break;
+          field += '"';
+        }
+        while (source[offset] === ' ' || source[offset] === '\t') offset++;
+      } else {
+        while (offset < source.length && !',\r\n"'.includes(source[offset])) offset++;
+        field = source.slice(start, offset);
+      }
+      row.push(field);
+      const delimiter = source[offset++];
+      if (delimiter === ',') {
+        if (offset === source.length) row.push('');
+        else continue;
+      } else if (delimiter === '\r') {
+        if (source[offset] === '\n') offset++;
+      } else if (delimiter !== '\n' && delimiter !== undefined) {
+        throw new InvalidCsv('CSV has an invalid field delimiter.');
+      }
+      if (row.length > 1 || row[0].trim() || quoted) rows.push(row);
+      row = [];
+    }
+    return rows;
+  }
+
+  /** @param {string} text @param {readonly string[]} columns @returns {string[][]} */
+  function readCsvTable(text, columns) {
+    const [header, ...rows] = parseCsv(text);
+    const keys = header?.map(cell => cell.trim().toLowerCase()) ?? [];
+    const indexes = columns.map(column => keys.indexOf(column));
+    if (keys.length !== columns.length || indexes.includes(-1)) throw new InvalidCsv('Unrecognized CSV headers.');
+    return rows.map(row => {
+      if (row.length !== keys.length) throw new InvalidCsv('A CSV row has the wrong number of columns.');
+      return indexes.map(index => row[index]);
+    });
+  }
+
   function validDate(date) {
     if (typeof date !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date))
       return false;
@@ -265,6 +323,35 @@
     return { read, save };
   }
 
+  function parseHtml(text) {
+    return new DOMParser().parseFromString(text, "text/html");
+  }
+
+  function requestSameOrigin(origin, visit, { path, allowSameOriginRedirect, ...options }) {
+    const target = new URL(path, origin);
+    if (target.origin !== origin)
+      throw new Error("Export request must use the page origin.");
+    // Fetch's same-origin mode applies to every redirect hop.
+    return fetch(target, {
+      ...options,
+      mode: "same-origin",
+      credentials: "same-origin",
+      redirect: allowSameOriginRedirect === true ? "follow" : "error",
+      cache: "no-store",
+      signal: AbortSignal.any([visit, AbortSignal.timeout(30_000)]),
+    });
+  }
+
+  function validateCsv(text, columns) {
+    try {
+      const rows = readCsvTable(text, columns);
+      return rows.length ? { ok: true } : { ok: false, reason: "no-transactions" };
+    } catch (error) {
+      if (error instanceof InvalidCsv) return { ok: false, reason: "not-csv" };
+      throw error;
+    }
+  }
+
   function mountPanel(adapter) {
     const {
       id, label, origins, formats, delayMs = 700, retryOnRequestFailure = true,
@@ -290,19 +377,10 @@
     function context(visit) {
       return {
         signal: visit,
-        request({ path, ...options }) {
+        parseHtml,
+        request(spec) {
           if (!isActive(visit)) throw new Error("Export page is inactive.");
-          const target = new URL(path, location.origin);
-          if (target.origin !== location.origin)
-            throw new Error("Export request must use the page origin.");
-          return fetch(target, {
-            ...options,
-            mode: "same-origin",
-            credentials: "same-origin",
-            redirect: "error",
-            cache: "no-store",
-            signal: AbortSignal.any([visit, AbortSignal.timeout(30_000)]),
-          });
+          return requestSameOrigin(location.origin, visit, spec);
         },
       };
     }

@@ -48,15 +48,17 @@ Each account will track its latest successfully imported posted date. The next e
 
 Never commit real financial data or credentials. Keep exports, local account mappings, runtime state, and Actual Budget caches out of Git. Keep CAMT exports with an `.xml` extension in the ignored import directories. Use only synthetic data in `test/fixtures/`.
 
-## Chase statements
+## Statement imports
 
-On Windows, [install the Chase QFX userscript](userscripts/README.md) to download activity from the signed-in dashboard.
+Install the Chase QFX or SoFi CSV userscript to download activity from the signed-in dashboard. [Userscript setup](userscripts/README.md)
 
 For private browser capture analysis, see the [Chase HAR skeleton guide](tools/HAR_SKELETON.md).
 
 Copy `config/accounts.example.json` to `config/accounts.json` and set each alias's
 `actualAccount` to a unique open Actual account name or its ID. `last4` matches a
 QFX/OFX account suffix and `filename` is a case-sensitive glob for the basename.
+Set `"bank": "sofi"` on SoFi aliases. An omitted `bank` defaults to `chase`.
+Chase supports QFX, OFX and Chase CSV. SoFi uses its own CSV format.
 A conflicting or ambiguous automatic match fails. `--account` selects a known
 alias explicitly and must agree with any QFX/OFX account suffix. A statement
 without an account ID requires an explicit alias.
@@ -72,7 +74,7 @@ docker compose -p bgfin --env-file ops/docker/.env -f ops/docker/compose.yaml ru
 ```
 
 A dry run prints the row count and inclusive posted-date range without opening
-a budget. For a live single-file import, remove `--dry-run` and supply the
+a budget. For SoFi it also prints the `skippedPending` count. For a live single-file import, remove `--dry-run` and supply the
 connection settings, `BGFIN_DATA_DIR` and `BGFIN_HISTORY_CUTOFF` described below.
 In Docker, bind the same intake directory used by the drop-folder importer and
 pass its path in the container as `BGFIN_DATA_DIR`. Both commands share the
@@ -81,6 +83,8 @@ same account checkpoints. To rebase with a single file, use
 prints balance checks to stderr and JSON transaction counts to stdout. Set
 `BGFIN_ACCOUNTS_FILE` to use an alternate config path. Host `npm test` skips
 tests that load Actual's native binding.
+
+### Chase
 
 Chase checking and card exports supply signed amounts. Purchases and checking
 debits stay negative, while payments into the card and checking credits stay
@@ -101,6 +105,31 @@ and gives negative card debt as its example. A positive card ledger value is
 treated as debt, including in cases where the source uses it to mean an
 overpayment. [OFX Banking Specification, §3.2.9.2](https://financialdataexchange.org/wp-content/uploads/2025/12/OFX-Banking-Specification-v2.3.pdf)
 
+### SoFi
+
+Create a separate Actual account and alias for each SoFi checking or savings
+account. Copy the SoFi entries from [the example mapping](config/accounts.example.json)
+as needed. Set `actualAccount`, `last4` and the matching suffix in each filename
+glob. SoFi CSV has no account number. Route it with the generated
+`SoFi<last4>_Activity_<from>_<to>.csv` basename or place it in `inbox/<alias>/`.
+Use the alias folder if two accounts share a suffix.
+
+The reader imports `Posted` rows. It counts `In Progress`, `Pending` and any
+other status as `skipped pending: N`. When an authorization posts, include the
+posted date in the next export. SoFi supplies signed `Amount` values. Credits
+increase the balance and debits decrease it, including transfers. The reader
+uses `Description` as the payee.
+
+SoFi CSV IDs hash the ISO date, signed cents, trimmed description and normalized
+type, then append a one-based occurrence index. A description or type edit can
+create a new transaction identity. Export whole days so overlapping files
+include the same set of identical transactions for each date.
+
+The newest posted date supplies the balance check. If several postings share
+that date, the reader uses the same-day running balances to determine which
+end of the rows is newest. A missing balance or ambiguous order skips the check
+for that file. A pending-only export does not advance the import checkpoint.
+
 ## Drop-folder imports
 
 Set `BGFIN_DATA_DIR` to a dedicated absolute path outside every checkout. The
@@ -111,12 +140,12 @@ renamed or recreated account cannot match a stale name. Keep alias names free of
 numbers and other private details because aliases appear in the summary.
 
 1. Run the importer once to create the directories and print the first `next export from` date.
-2. In Chase's Activity list, download QFX for each account from its printed date, inclusive. Drop or `scp` the finished file into `inbox/`. For an explicit route, create `inbox/<alias>/` with mode `700` and drop it there. When copying a file into the inbox, use a `.part` name and rename it after the copy completes.
+2. Download Chase QFX or SoFi CSV from the printed date, inclusive. Drop or `scp` the finished file into `inbox/`. For an explicit route, create `inbox/<alias>/` with mode `700` and drop it there. When copying a file into the inbox, use a `.part` name and rename it after the copy completes.
 3. Run the importer again. Read each account's summary for counts and the next export date, and check the balance result. Check `quarantine/` and its `.reason.txt` files for rejected inputs. Files that fail to sync stay in the inbox for retry.
 
 The first successful import for an alias with no checkpoint sets its starting
-balance if the file has a valid `LEDGERBAL`. Actual sums transactions dated
-through `DTASOF` inclusively, using the calendar date written in the statement.
+balance if the reader supplies a valid statement balance. Actual sums transactions
+through the balance date inclusively.
 The importer sets the opening amount to the ledger balance minus all other
 account activity through that date. It dates the opening transaction one day
 before the earliest of the account's activity, the history cutoff and the
@@ -126,16 +155,16 @@ account. Multiple candidates or an opening split or transfer require manual
 resolution. Actual supports opening dates from 1995-01-01 onward.
 
 Later imports check the balance without resetting the opening amount. A
-positive difference means Actual is higher than the signed Chase balance.
+positive difference means Actual is higher than the signed statement balance.
 Mismatches still complete the import successfully. To reset an opening amount,
-drop a fresh QFX or OFX and run `npm run import -- --set-starting-balance ALIAS`
-or pass the same flag to `ops/real/import.sh` for real QFX intake. When several
-files are ready for the selected alias, the reset uses the most recent ledger
-date in that run. An identical drop still checks the balance and can be used to
-retry an explicit reset. CSV and statements with missing or invalid
-`LEDGERBAL` print a skip note. `AVAILBAL` is ignored.
+drop a fresh statement with a valid balance and run `npm run import -- --set-starting-balance ALIAS`
+or pass the same flag to `ops/real/import.sh`. When several files are ready for
+the selected alias, the reset uses the most recent balance date in that run.
+An identical drop still checks the balance and can be used to retry an explicit
+reset. Files without a valid statement balance print a skip note. Chase CSV
+does not provide a balance to the importer.
 
-On Amazon Linux 2, build the job image as in the Chase statements section and
+On Amazon Linux 2, build the job image as in the statement imports section and
 run the command inside it. For the existing local Actual stack, use an ignored
 private env file with the Actual connection variables (`ACTUAL_SERVER_URL`
 should be `http://actual-server:5006` on the stack's Docker network):
@@ -184,7 +213,7 @@ transaction IDs to deduplicate overlapping exports and retries.
 
 ## Scheduling
 
-The hourly job imports completed Chase drops, archives successful files, and
+The hourly job imports completed statement drops, archives successful files, and
 quarantines rejected files. An empty inbox or an overlapping scheduled run
 exits successfully. Use the same wrapper for manual retries.
 
@@ -250,7 +279,10 @@ bills where it is wanted and test delivery with a calendar reminder.
 
 ## Real budget setup (glossner)
 
-For setup on a Windows computer, follow the [Windows 11 and WSL 2 guide](WINDOWS_SETUP.md).
+For setup on a Windows computer, follow the [Windows 11 and WSL 2 guide](WINDOWS_SETUP.md). For SoFi,
+create the deposit accounts and `bank: sofi` aliases as described above, and drop
+completed CSVs in the same private inbox. Rebuild `bgfin-job:real` from the updated
+checkout before the first SoFi import.
 
 1. On the cloud desktop, run setup from the repository root. It requires
    Docker Compose v2.24.4 or later, `ss`, and `jq`.
@@ -261,7 +293,7 @@ For setup on a Windows computer, follow the [Windows 11 and WSL 2 guide](WINDOWS
    ```
 
    Use an absolute root outside Git checkouts and `/tmp`. The setup keeps
-   existing private config files and uses `bgfin-job:real` for QFX-only intake.
+   existing private config files and uses `bgfin-job:real` for QFX and configured bank-specific CSV intake.
    Port 5007 is the default. Set `BGFIN_REAL_PORT` before setup to use another
    port and substitute it in the SSH forward and browser URL.
 2. On the laptop, run `ssh -L 127.0.0.1:5007:127.0.0.1:5007 <cloud desktop host>` and open

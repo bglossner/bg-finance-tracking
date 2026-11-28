@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { createHash, webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+const generated = readFileSync(new URL('../../userscripts/sofi-csv-download.user.js', import.meta.url), 'utf8');
+const html = readFileSync(new URL('fixtures/sofi-accounts.html', import.meta.url), 'utf8');
+const csv = readFileSync(new URL('../fixtures/sofi-synthetic.csv', import.meta.url), 'utf8');
+const home = 'https://www.sofi.com/my/banking/accounts/';
+const from = '2026-01-01';
+const to = '2026-01-06';
+
+function load(globals = {}) {
+  const module = { exports: {} };
+  const context = { module, URL, URLSearchParams, AbortSignal, TextEncoder, crypto: webcrypto };
+  Object.defineProperties(context, Object.getOwnPropertyDescriptors(globals));
+  runInNewContext(generated, context);
+  return module.exports;
+}
+
+test('requests the exact dashboard and reads masked deposit accounts from detached HTML', async () => {
+  const { sofiAdapter, parseHtml } = load({
+    DOMParser: class {
+      parseFromString(text, mimeType) {
+        assert.equal(text, html);
+        assert.equal(mimeType, 'text/html');
+        return { querySelectorAll(selector) {
+          assert.equal(selector, 'head script:not([src])');
+          return [...text.matchAll(/<script>([^]*?)<\/script>/g)].map(([, textContent]) => ({ textContent }));
+        } };
+      }
+    },
+    get document() { assert.fail('Account parsing accessed the live document.'); },
+  });
+  const accounts = await sofiAdapter.listAccounts({ parseHtml, async request(spec) {
+    assert.deepEqual({ ...spec }, { path: '/my/banking/accounts/', method: 'GET', allowSameOriginRedirect: true });
+    return new Response(html);
+  } });
+  assert.deepEqual(Array.from(accounts, entry => ({ ...entry })), [
+    { id: 'fake-checking-id', family: 'deposit', last4: '0001', label: 'Checking …0001',
+      key: createHash('sha256').update('bgfin.sofi.v1.fake-checking-id').digest('hex') },
+    { id: 'fake-savings-id', family: 'deposit', last4: '0002', label: 'Savings …0002',
+      key: createHash('sha256').update('bgfin.sofi.v1.fake-savings-id').digest('hex') },
+  ]);
+});
+
+test('handles malformed, absent and conflicting account state without echoing it', () => {
+  const { readAccounts } = load();
+  const document = (...texts) => ({ querySelectorAll: () => texts.map(textContent => ({ textContent })) });
+  for (const doc of [document(), document('window.APOLLO_STATE = {invalid'),
+    document('window.APOLLO_STATE = {}; runSyntheticCode()'), document('window.APOLLO_STATE = null;'),
+    document('window.APOLLO_STATE = {};', 'window.APOLLO_STATE = {};')]) {
+    assert.throws(() => readAccounts(doc), /^Error: SoFi account data (is unavailable|has an unfamiliar shape)\.$/);
+  }
+  const accounts = {
+    first: { id: 'fake-duplicate', __typename: 'CheckingAccount', accountNumber: 'XXXX0001' },
+    second: { id: 'fake-duplicate', __typename: 'SavingsAccount', accountNumber: 'XXXX0002' },
+  };
+  assert.throws(() => readAccounts(document(`window.APOLLO_STATE = ${JSON.stringify(accounts)};`)), /conflicting account details/);
+});
+
+test('uses a fresh cookie in the request header and the observed inclusive query and filename', () => {
+  const document = { cookie: 'OTHER=synthetic-decoy; SOFI_CSRF_COOKIE=fake-csrf-v1' };
+  const { sofiAdapter, readCsrfToken } = load({ document });
+  const account = { id: 'fake-savings-id', family: 'deposit', last4: '0002' };
+  assert.equal(sofiAdapter.getSessionToken(), 'fake-csrf-v1');
+  document.cookie = 'SOFI_CSRF_COOKIE=fake-csrf-v2==';
+  const request = sofiAdapter.buildDownloadRequest(account, from, to, sofiAdapter.getSessionToken());
+  const url = new URL(request.path, home);
+  assert.equal(request.method, 'GET');
+  assert.equal(request.headers.Accept, 'text/csv');
+  assert.equal(request.headers['csrf-token'], 'fake-csrf-v2==');
+  assert.equal(url.pathname, '/money-transactions-hist-service/api/public/v1/accounts/transactions/export/fake-savings-id');
+  assert.deepEqual([...url.searchParams], [['startDate', from], ['endDate', to]]);
+  assert.equal(request.allowSameOriginRedirect, undefined);
+  assert.equal(sofiAdapter.filename(account, from, to), 'SoFi0002_Activity_2026-01-01_2026-01-06.csv');
+  assert.throws(() => sofiAdapter.buildDownloadRequest({ ...account, id: '../fake' }, from, to, 'fake-token'), /Invalid SoFi/);
+  assert.throws(() => sofiAdapter.buildDownloadRequest(account, to, from, 'fake-token'), /Invalid SoFi/);
+  for (const cookie of ['SOFI_CSRF_COOKIE_OTHER=decoy', 'SOFI_CSRF_COOKIE=', 'SOFI_CSRF_COOKIE=first; SOFI_CSRF_COOKIE=second']) {
+    assert.throws(() => readCsrfToken(cookie), /did not supply a session token/);
+  }
+});
+
+test('validates only complete CSVs and distinguishes a clean empty date range from error pages', () => {
+  const { sofiAdapter } = load();
+  const verify = text => ({ ...sofiAdapter.validateResponse(text) });
+  const header = csv.split('\n')[0];
+  assert.deepEqual(verify('\uFEFF' + csv.replaceAll('\n', '\r\n')), { ok: true });
+  assert.deepEqual(verify('  ' + header.toUpperCase() + '  \r\n'), { ok: false, reason: 'no-transactions' });
+  for (const body of ['', '<!doctype html><title>Imaginary Sign-in</title>', '{"error":"synthetic"}',
+    `${header}\n<html>Imaginary Login</html>`, `${header}\n2026-01-02,"Imaginary unclosed`, header.replace('Status', 'Other')]) {
+    assert.deepEqual(verify(body), { ok: false, reason: 'not-csv' });
+  }
+});
+
+test('limits metadata and the browser entry point to the captured top-level HTTPS dashboard', () => {
+  const metadata = generated.slice(0, generated.indexOf('// ==/UserScript=='));
+  assert.deepEqual(metadata.match(/^\/\/ @(?:match|grant|noframes|connect|require).*$/gm), [
+    '// @match        https://www.sofi.com/my/banking/accounts/', '// @grant        none', '// @noframes',
+  ]);
+  for (const [url, framed] of [[home, true], [home.replace('www.', ''), false],
+    [home.replace('https:', 'http:'), false], [`${home}fake`, false], [`${home.slice(0, -1)}-fake`, false]]) {
+    const window = {};
+    window.top = framed ? {} : window;
+    runInNewContext(generated, {
+      window, location: new URL(url),
+      get document() { assert.fail('The script tried to mount on an excluded page.'); },
+      get fetch() { assert.fail('The script tried to fetch on an excluded page.'); },
+    });
+  }
+});
+
+test('redirects fail by default and opt-in follows only the page origin', async t => {
+  async function origin(handler) {
+    const server = createServer(handler);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    return `http://127.0.0.1:${server.address().port}`;
+  }
+  let outside = 0;
+  const unrelated = await origin((request, response) => { outside++; response.end('outside'); });
+  const page = await origin((request, response) => {
+    if (request.url === '/final') return response.end('synthetic export');
+    response.writeHead(302, { Location: request.url === '/same' ? '/final' : `${unrelated}/final` });
+    response.end();
+  });
+  const { requestSameOrigin } = load({ fetch });
+  const { signal } = new AbortController();
+  assert.throws(() => requestSameOrigin(page, signal, { path: unrelated, allowSameOriginRedirect: true }), /page origin/);
+  await assert.rejects(requestSameOrigin(page, signal, { path: '/same', redirect: 'follow' }));
+  const response = await requestSameOrigin(page, signal, { path: '/same', allowSameOriginRedirect: true });
+  assert.equal(await response.text(), 'synthetic export');
+  await assert.rejects(requestSameOrigin(page, signal, {
+    path: '/different', allowSameOriginRedirect: true, mode: 'cors', headers: { 'csrf-token': 'fake-token' },
+  }));
+  assert.equal(outside, 0);
+});

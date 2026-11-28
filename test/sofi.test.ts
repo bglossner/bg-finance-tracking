@@ -41,9 +41,11 @@ test('parses BOM, CRLF, normalized headers and dates, quotes, signed cents and a
   assert.match(rows[1].imported_id, /^sofi:[0-9a-f]{64}:1$/);
   assert.equal(rows[2].imported_id, rows[1].imported_id.replace(/:1$/, ':2'));
   assert.deepEqual(rows, (await parse(text)).rows);
-  assert.deepEqual((await parse('Status,Amount,Type,Current balance,Description,Date\n' +
-    ' posted ,+1.23,TRANSFER,1.23,"Imaginary\nTransfer",2026-01-03')).rows.map(row => [row.amountMinor, row.payee]),
-  [[123, 'Imaginary\nTransfer']]);
+  const multiline = 'Status,Amount,Type,Current balance,Description,Date\n' +
+    ' posted ,+1.23,TRANSFER,1.23,"Imaginary\nTransfer",2026-01-03';
+  const { rows: multilineRows } = await parse(multiline);
+  assert.deepEqual(multilineRows.map(row => [row.amountMinor, row.payee]), [[123, 'Imaginary\nTransfer']]);
+  assert.deepEqual((await parse(multiline.replaceAll('\n', '\r\n'))).rows, multilineRows);
 });
 
 test('rejects wrong headers and invalid CSV, dates, and amounts without quoting rows', async () => {
@@ -65,6 +67,8 @@ test('uses only posted running balances and skips differing endpoints with ambig
   const ambiguous = await parse(`${header}\n2099-05-01,Imaginary Return,TRANSFER,1,6,Posted\n2099-05-01,Imaginary Pay,TRANSFER,-1,5,Posted`);
   assert.equal(ambiguous.rows.length, 2);
   assert.equal(ambiguous.balance, undefined);
+  const withPriorDay = await parse(`${header}\n2099-05-01,Imaginary Return,TRANSFER,1,6,Posted\n2099-05-01,Imaginary Pay,TRANSFER,-1,5,Posted\n2099-04-30,Imaginary Deposit,TRANSFER,1,6,Posted`);
+  assert.deepEqual(withPriorDay.balance, { asOf: '2099-05-01', amountMinor: 600 });
   const pending = await parse(`${header}\n,,TRANSFER,,,Pending\n,,TRANSFER,,,In Progress\n,,TRANSFER,,,Imaginary Future Status`);
   assert.deepEqual(pending.rows, []);
   assert.equal(pending.balance, undefined);

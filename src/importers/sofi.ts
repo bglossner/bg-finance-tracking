@@ -11,29 +11,48 @@ interface BalanceRow {
   amountMinor: number;
 }
 
-function statementBalance(asOf: string, newest: BalanceRow[]): StatementBalance | undefined {
-  if (!newest.length) return undefined;
-  let balances: bigint[];
+function dayBalances(rows: BalanceRow[]) {
+  let amounts: bigint[];
   try {
-    balances = newest.map(row => BigInt(toCents(row.balance)));
+    amounts = rows.map(row => BigInt(toCents(row.balance)));
   } catch {
-    return undefined;
+    return [];
   }
-  const first = balances[0];
-  const last = balances[balances.length - 1];
+  const first = amounts[0];
+  const last = amounts.length - 1;
+  const possibilities = [];
+  // Running balances include their own posted amounts. Try both directions
+  // within the day, where the calendar date alone cannot identify the order.
+  if (amounts.slice(1).every((balance, i) => amounts[i] - balance === BigInt(rows[i].amountMinor))) {
+    possibilities.push({ opening: amounts[last] - BigInt(rows[last].amountMinor), closing: first });
+  }
+  if (amounts.slice(1).every((balance, i) => balance - amounts[i] === BigInt(rows[i + 1].amountMinor))) {
+    possibilities.push({ opening: first - BigInt(rows[0].amountMinor), closing: amounts[last] });
+  }
+  return possibilities;
+}
 
-  // Dates alone cannot order same-day rows. A running balance includes its
-  // own transaction, so only use a direction supported by the posted amounts.
-  const newestFirst = balances.slice(1).every((balance, i) => balances[i] - balance === BigInt(newest[i].amountMinor));
-  const oldestFirst = balances.slice(1).every((balance, i) => balance - balances[i] === BigInt(newest[i + 1].amountMinor));
-  if ((newestFirst || oldestFirst) && (first === last || newestFirst !== oldestFirst)) return { asOf, amountMinor: Number(newestFirst ? first : last) };
+function statementBalance(balances: Map<string, BalanceRow[]>): StatementBalance | undefined {
+  const [asOf, previous] = [...balances.keys()].sort().reverse();
+  if (!asOf) return undefined;
+  let candidates = dayBalances(balances.get(asOf)!);
+  let closing = new Set(candidates.map(candidate => candidate.closing));
+  if (closing.size > 1 && previous) {
+    const prior = new Set(dayBalances(balances.get(previous)!).map(candidate => candidate.closing));
+    // A preceding day's independently determined closing balance can
+    // distinguish opposite-signed same-day rows whose deltas fit either order.
+    if (prior.size === 1) {
+      candidates = candidates.filter(candidate => prior.has(candidate.opening));
+      closing = new Set(candidates.map(candidate => candidate.closing));
+    }
+  }
+  if (closing.size === 1) return { asOf, amountMinor: Number([...closing][0]) };
 }
 
 export const readSoFiStatement: StatementReader<ImportRow> = contents => {
   const rows: ImportRow[] = [];
   const occurrences = new Map<string, number>();
-  let asOf = '';
-  let newest: BalanceRow[] = [];
+  const balances = new Map<string, BalanceRow[]>();
   let skippedPending = 0;
   let table: string[][];
   try {
@@ -51,7 +70,7 @@ export const readSoFiStatement: StatementReader<ImportRow> = contents => {
       continue;
     }
     const postedDate = date.trim();
-    const payee = description.trim();
+    const payee = description.trim().replace(/\r\n?/g, '\n');
     const transactionType = type.trim().toUpperCase();
     if (!validDate(postedDate) || !/^[1-9]/.test(postedDate)) throw new InvalidStatement('SoFi CSV has an invalid posting date.');
     if (!payee || !transactionType) throw new InvalidStatement('SoFi CSV has a missing description or type.');
@@ -65,11 +84,9 @@ export const readSoFiStatement: StatementReader<ImportRow> = contents => {
     const index = (occurrences.get(key) ?? 0) + 1;
     occurrences.set(key, index);
     rows.push({ postedDate, amountMinor, payee, imported_id: `sofi:${key}:${index}` });
-    if (postedDate > asOf) {
-      asOf = postedDate;
-      newest = [];
-    }
-    if (postedDate === asOf) newest.push({ balance, amountMinor });
+    const sameDay = balances.get(postedDate) ?? [];
+    sameDay.push({ balance, amountMinor });
+    balances.set(postedDate, sameDay);
   }
-  return { rows, balance: statementBalance(asOf, newest), skippedPending };
+  return { rows, balance: statementBalance(balances), skippedPending };
 };

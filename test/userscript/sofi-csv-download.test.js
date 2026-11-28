@@ -14,7 +14,7 @@ const to = '2026-01-06';
 
 function load(globals = {}) {
   const module = { exports: {} };
-  const context = { module, URL, URLSearchParams, AbortSignal, TextEncoder, crypto: webcrypto };
+  const context = { module, URL, URLSearchParams, AbortSignal, TextDecoder, TextEncoder, crypto: webcrypto };
   Object.defineProperties(context, Object.getOwnPropertyDescriptors(globals));
   runInNewContext(generated, context);
   return module.exports;
@@ -92,9 +92,17 @@ test('validates only complete CSVs and distinguishes a clean empty date range fr
   assert.deepEqual(verify(`${header}\n2026-02-01,Imaginary Deposit,TRANSFER,1,1,Posted`), { ok: false, reason: 'no-transactions' });
   for (const body of ['', '<!doctype html><title>Imaginary Sign-in</title>', '{"error":"synthetic"}',
     `${header}\n<html>Imaginary Login</html>`, `${header}\n2026-02-30,Imaginary Deposit,TRANSFER,1,1,Posted`,
-    `${header}\n2026-01-03,Imaginary Deposit,TRANSFER,1.001,1,Posted`, `${header}\n2026-01-02,"Imaginary unclosed`, header.replace('Status', 'Other')]) {
+    `${header}\n2026-01-03,Imaginary Deposit,TRANSFER,1.001,1,Posted`,
+    `${header}\n2026-01-03,Imaginary Pending,TRANSFER,1,,Pending\n2026-02-01,Imaginary Deposit,TRANSFER,1,1,Posted`, `${header}\n2026-01-02,"Imaginary unclosed`, header.replace('Status', 'Other')]) {
     assert.deepEqual(verify(body), { ok: false, reason: 'not-csv' });
   }
+});
+
+test('decodes the exact SoFi download as UTF-8 and rejects invalid bytes', async () => {
+  const { sofiAdapter } = load();
+  assert.equal(await sofiAdapter.decodeResponse(new Blob(['\uFEFF', csv])), csv);
+  const invalid = new Blob([csv, Uint8Array.of(0xff)]);
+  await assert.rejects(sofiAdapter.decodeResponse(invalid), { name: 'TypeError' });
 });
 
 test('limits metadata and the browser entry point to the captured top-level HTTPS dashboard', () => {

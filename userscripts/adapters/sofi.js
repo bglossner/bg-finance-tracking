@@ -57,9 +57,11 @@
 
   function validateActivity(rows, from, to) {
     let inRange = false;
+    let postedOutsideRange = false;
     for (const [rawDate, description, type, amount, , status] of rows) {
       const date = rawDate.trim();
       const valid = validDate(date);
+      const dateInRange = valid && date >= from && date <= to;
       if (status.trim().toLowerCase() === "posted") {
         if (!valid || !description.trim() || !type.trim()) return { ok: false, reason: "not-csv" };
         try {
@@ -67,10 +69,12 @@
         } catch {
           return { ok: false, reason: "not-csv" };
         }
+        if (!dateInRange) postedOutsideRange = true;
       }
-      if (valid && date >= from && date <= to) inRange = true;
+      if (dateInRange) inRange = true;
     }
-    return inRange ? { ok: true } : { ok: false, reason: "no-transactions" };
+    if (!inRange) return { ok: false, reason: "no-transactions" };
+    return postedOutsideRange ? { ok: false, reason: "not-csv" } : { ok: true };
   }
 
   const sofiAdapter = {
@@ -104,6 +108,9 @@
         method: "GET",
         headers: { Accept: "text/csv", "csrf-token": token },
       };
+    },
+    async decodeResponse(blob) {
+      return new TextDecoder("utf-8", { fatal: true }).decode(await blob.arrayBuffer());
     },
     validateResponse(text, account, from, to) {
       return validateCsv(text, sofiCsvColumns, (rows) => validateActivity(rows, from, to));

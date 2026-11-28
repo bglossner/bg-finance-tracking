@@ -394,7 +394,8 @@
         adapter.buildDownloadRequest(account, from, to, token),
       );
       const blob = await response.blob();
-      const result = adapter.validateResponse(await blob.text(), account, from, to);
+      const text = adapter.decodeResponse ? await adapter.decodeResponse(blob) : await blob.text();
+      const result = adapter.validateResponse(text, account, from, to);
       if (!response.ok && result.reason !== "status-error")
         throw new Error("Export request failed.");
       return result.ok ? { ...result, blob } : result;

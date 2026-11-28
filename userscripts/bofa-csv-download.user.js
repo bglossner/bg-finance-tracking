@@ -159,7 +159,7 @@
   function confirmBofaSummary(summary, rows, openingRow) {
     const { opening, ending, credits, debits } = summary ?? {};
     const start = opening ?? openingRow;
-    const asOf = opening?.asOf ?? openingRow?.asOf;
+    const asOf = [opening?.asOf ?? '', openingRow?.asOf ?? '', openingRow?.tableDate ?? ''].sort().at(-1);
     if (asOf && ((ending?.asOf && asOf > ending.asOf) || rows.some(row => row.postedDate < asOf)))
       throw new InvalidCsv('BofA CSV has activity or a closing balance before its opening balance date.');
     if (!summary) return start;
@@ -208,7 +208,7 @@
         if (opening) {
           if (openingRow !== undefined || rows.length) throw new InvalidCsv('BofA CSV has an unexpected opening balance row.');
           const asOf = opening[1] ? bofaIsoDate(opening[1]) : postedDate;
-          openingRow = { amountMinor: bofaCents(runningBalance), asOf };
+          openingRow = { amountMinor: bofaCents(runningBalance), asOf, tableDate: postedDate };
           continue;
         }
         const amountMinor = bofaCents(amount);
@@ -940,6 +940,9 @@
     if (to >= latest && !current) return null;
     const periods = dates.slice(1).map((end, i) => ({ id: closed.get(end), start: dates[i], end }))
       .filter(({ start, end }) => end >= from && start <= to);
+    // Historical attachments identify a month, so the header cannot distinguish
+    // two different closing dates in that month.
+    if (periods.some(({ end }) => dates.some(date => date !== end && date.slice(0, 7) === end.slice(0, 7)))) return null;
     if (to >= latest) periods.push({ id: current, start: latest });
     return periods;
   }

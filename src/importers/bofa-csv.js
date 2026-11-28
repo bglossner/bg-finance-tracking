@@ -76,7 +76,7 @@ function bofaSummary(rows, width) {
 function confirmBofaSummary(summary, rows, openingRow) {
   const { opening, ending, credits, debits } = summary ?? {};
   const start = opening ?? openingRow;
-  const asOf = opening?.asOf ?? openingRow?.asOf;
+  const asOf = [opening?.asOf ?? '', openingRow?.asOf ?? '', openingRow?.tableDate ?? ''].sort().at(-1);
   if (asOf && ((ending?.asOf && asOf > ending.asOf) || rows.some(row => row.postedDate < asOf)))
     throw new InvalidCsv('BofA CSV has activity or a closing balance before its opening balance date.');
   if (!summary) return start;
@@ -125,7 +125,7 @@ export function readBofaCsv(text, expectedFamily) {
       if (opening) {
         if (openingRow !== undefined || rows.length) throw new InvalidCsv('BofA CSV has an unexpected opening balance row.');
         const asOf = opening[1] ? bofaIsoDate(opening[1]) : postedDate;
-        openingRow = { amountMinor: bofaCents(runningBalance), asOf };
+        openingRow = { amountMinor: bofaCents(runningBalance), asOf, tableDate: postedDate };
         continue;
       }
       const amountMinor = bofaCents(amount);

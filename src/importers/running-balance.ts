@@ -6,10 +6,14 @@ export interface BalanceRow {
   amountMinor: number;
 }
 
+function suppliedBalance(balance: BalanceRow['balance']): bigint {
+  return BigInt(typeof balance === 'number' ? balance : toCents(balance));
+}
+
 function dayBalances(rows: BalanceRow[]) {
   let amounts: bigint[];
   try {
-    amounts = rows.map(row => BigInt(typeof row.balance === 'number' ? row.balance : toCents(row.balance)));
+    amounts = rows.map(row => suppliedBalance(row.balance));
   } catch {
     return [];
   }
@@ -27,15 +31,36 @@ function dayBalances(rows: BalanceRow[]) {
   return possibilities;
 }
 
+function closeFromOpening(rows: BalanceRow[], opening: bigint): bigint | undefined {
+  let balance = opening;
+  for (const row of rows) {
+    balance += BigInt(row.amountMinor);
+    if (row.balance !== '' && suppliedBalance(row.balance) !== balance) return undefined;
+  }
+  return balance;
+}
+
 export function runningStatementBalance(balances: Map<string, BalanceRow[]>, opening?: number): StatementBalance | undefined {
   const dates = [...balances.keys()].sort();
   const asOf = dates.at(-1);
   if (!asOf) return undefined;
-  let closing = opening === undefined ? new Set<bigint>() : new Set([BigInt(opening)]);
+  if (opening !== undefined) {
+    let closing = BigInt(opening);
+    for (const date of dates) {
+      const rows = balances.get(date)!;
+      const next = closeFromOpening(rows, closing) ?? closeFromOpening([...rows].reverse(), closing);
+      if (next === undefined) return undefined;
+      closing = next;
+    }
+    const amountMinor = Number(closing);
+    if (Number.isSafeInteger(amountMinor) && balances.get(asOf)!.some(row => row.balance !== ''))
+      return { asOf, amountMinor };
+    return undefined;
+  }
+  let closing = new Set<bigint>();
   for (const date of dates) {
     const candidates = dayBalances(balances.get(date)!);
     const connected = candidates.filter(candidate => closing.has(candidate.opening));
-    if (opening !== undefined && !connected.length) return undefined;
     // Earlier posted days can break a tie. If a day cannot connect to the
     // previous close, start from that day's independently possible balances.
     closing = new Set((connected.length ? connected : candidates).map(candidate => candidate.closing));

@@ -203,6 +203,16 @@ test('rejects a historical attachment for current activity or conflicting cross-
   await assert.rejects(fetchCard(cardResponse(conflict, 'Current_0004.csv')), /disagree on a reference number/);
 });
 
+test('declines a card period if two closes share the same attachment month', async () => {
+  const { bofaAdapter } = load();
+  const ambiguous = html.replace('</select>', '<option value="fake-january-25" name="transaction_period_date_01_25_2026"></option></select>');
+  const response = await bofaAdapter.fetchDownload({ parseHtml, async request(spec) {
+    assert.ok(isDetails(spec));
+    return new Response(ambiguous);
+  } }, card, '2026-01-03', '2026-01-03');
+  assert.equal(response, null);
+});
+
 test('rejects invalid response bytes, payloads, family and dates, and recognizes a clean empty export', async () => {
   const { bofaAdapter } = load();
   const inspect = (csv, account = card) => ({ ...bofaAdapter.validateResponse(csv, account, from, to) });

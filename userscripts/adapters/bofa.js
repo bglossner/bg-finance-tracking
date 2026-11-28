@@ -78,6 +78,9 @@
     if (to >= latest && !current) return null;
     const periods = dates.slice(1).map((end, i) => ({ id: closed.get(end), start: dates[i], end }))
       .filter(({ start, end }) => end >= from && start <= to);
+    // Historical attachments identify a month, so the header cannot distinguish
+    // two different closing dates in that month.
+    if (periods.some(({ end }) => dates.some(date => date !== end && date.slice(0, 7) === end.slice(0, 7)))) return null;
     if (to >= latest) periods.push({ id: current, start: latest });
     return periods;
   }

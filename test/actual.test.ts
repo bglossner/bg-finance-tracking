@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { importIntoActual, parseImportRows, readImportConfig, readStatementImportConfig } from '../src/actual.js';
-import { chase, parseAccounts } from '../src/importers/chase.js';
+import { parseAccounts, readStatementFile } from '../src/importers/reader-registry.js';
 
 const row = { amountMinor: -123, postedDate: '2024-02-29', imported_id: 'fake-1', payee: 'Imaginary Shop' };
 const env = {
@@ -35,8 +35,8 @@ test('reconciles opening transactions and inclusive balances in Actual', {
     checking: { actualAccount: 'Test Checking', last4: '1234', filename: 'checking-*.qfx' },
     card: { actualAccount: 'Test Card', last4: '5678', filename: 'card-*.qfx' },
   }));
-  const checking = await chase.parse('test/fixtures/checking-synthetic.qfx', { routes });
-  const card = await chase.parse('test/fixtures/card-synthetic.qfx', { routes });
+  const checking = await readStatementFile('test/fixtures/checking-synthetic.qfx', { routes });
+  const card = await readStatementFile('test/fixtures/card-synthetic.qfx', { routes });
   const api = await import('@actual-app/api');
   const client = await api.init({ dataDir, verbose: false });
   try {
@@ -88,7 +88,7 @@ test('reconciles opening transactions and inclusive balances in Actual', {
     assert.equal((await importFile(card, false)).added, 0);
     assert.deepEqual(opening(await getRows(cardId)), before);
 
-    const later = { ...card, balance: { date: '2026-01-04', amountMinor: -2500 } };
+    const later = { ...card, balance: { asOf: '2026-01-04', amountMinor: -2500 } };
     assert.deepEqual((await importFile(later, false)).balanceCheck, { date: '2026-01-04', difference: 495n });
     assert.deepEqual(opening(await getRows(cardId)), before);
     assert.deepEqual((await importFile(later, true, true)).balanceCheck, { date: '2026-01-04', difference: 0n });

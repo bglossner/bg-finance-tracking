@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { runInbox } from '../src/inbox.js';
-import { parseAccounts } from '../src/importers/chase.js';
+import { readStatementBalance } from '../src/importers/chase.js';
+import { parseAccounts } from '../src/importers/reader-registry.js';
 import { loadAccounts, privateDirectory, saveAccounts, withIntakeLock } from '../src/state/intake-state.js';
 
 const now = new Date('2026-01-20T00:00:00Z');
@@ -26,9 +27,9 @@ async function setup(t: TestContext) {
     dataRoot, repository: process.cwd(), routes, cutoff: '2025-06-01', budgetIdentity: 'synthetic-budget', minimumAgeSeconds: 10, staleDays: 10, now,
     report: message => reports.push(message), warn: message => warnings.push(message), showBalanceDifference: true,
     async importRows(account) { calls.push(account); return { added: 1, updated: 0 }; },
-    async parseRows(contents) {
+    async readStatement(contents, extension) {
       const postedDate = /<DTPOSTED>(\d{4})(\d{2})(\d{2})/.exec(contents.toString())?.slice(1).join('-') ?? '2026-01-02';
-      return [{ postedDate, amountMinor: 10, imported_id: 'synthetic' }];
+      return { rows: [{ postedDate, amountMinor: 10, imported_id: 'synthetic' }], balance: readStatementBalance(contents, extension) };
     },
   };
   async function drop(name: string, bytes: Buffer | string, date = old) {
@@ -102,7 +103,7 @@ test('reports an incorrect Actual balance after importing a statement with LEDGE
     actualBalance -= 10;
     assert.ok(balance);
     assert.equal(setStartingBalance, false);
-    return { added: 1, updated: 0, balanceCheck: { date: balance.date, difference: BigInt(actualBalance - balance.amountMinor) } };
+    return { added: 1, updated: 0, balanceCheck: { date: balance.asOf, difference: BigInt(actualBalance - balance.amountMinor) } };
   };
   await env.drop('checking-current.qfx', await fixture('checking-synthetic.qfx'));
   assert.equal(await runInbox(env.options), true);
@@ -143,9 +144,9 @@ test('rebases only the selected alias using its newest ledger, including an exac
   const card = await fixture('card-synthetic.qfx');
   const checks: { account: string; date?: string; set: boolean; replay: boolean }[] = [];
   env.options.importRows = async (account, _, { balance, setStartingBalance, skipTransactions }) => {
-    checks.push({ account, date: balance?.date, set: setStartingBalance, replay: skipTransactions });
+    checks.push({ account, date: balance?.asOf, set: setStartingBalance, replay: skipTransactions });
     return { added: skipTransactions ? 0 : 1, updated: 0,
-      balanceCheck: balance && { date: balance.date, difference: 0n } };
+      balanceCheck: balance && { date: balance.asOf, difference: 0n } };
   };
   await env.drop('checking-newest.qfx', checking);
   await env.drop('card-current.qfx', card);
@@ -234,7 +235,7 @@ test('parses checking and card QFX dropped together in the container', { skip: !
   const env = await setup(t);
   await env.drop('one.QFX', await fixture('checking-synthetic.qfx'));
   await env.drop('two.OfX', await fixture('card-synthetic.qfx'));
-  assert.equal(await runInbox({ ...env.options, parseRows: undefined, async importRows(account, rows) {
+  assert.equal(await runInbox({ ...env.options, readStatement: undefined, async importRows(account, rows) {
     env.calls.push(account);
     return { added: rows.length, updated: 0 };
   } }), true);
@@ -279,10 +280,10 @@ test('retains routed files when the parser is unavailable and continues a health
   await env.drop('first.qfx', first);
   await env.drop('later.qfx', first.toString().replaceAll('20260101', '20260106'));
   await env.drop('card.qfx', await fixture('card-synthetic.qfx'));
-  const parse = env.options.parseRows!;
-  env.options.parseRows = async (contents, extension) => {
+  const parse = env.options.readStatement!;
+  env.options.readStatement = async (contents, extension, bank) => {
     if (contents.equals(first)) throw new Error('synthetic parser outage');
-    return parse(contents, extension);
+    return parse(contents, extension, bank);
   };
   assert.equal(await runInbox(env.options), false);
   assert.deepEqual(env.calls, ['Synthetic Card']);
@@ -296,8 +297,8 @@ test('a changed claimed file stays pending and stops that account', async t => {
   await env.drop('first.qfx', initial);
   await env.drop('later.qfx', initial.toString().replaceAll('20260101', '20260106'));
   await env.drop('card.qfx', await fixture('card-synthetic.qfx'));
-  const parse = env.options.parseRows!;
-  env.options.parseRows = async (bytes, extension) => {
+  const parse = env.options.readStatement!;
+  env.options.readStatement = async (bytes, extension, bank) => {
     if (bytes.equals(initial)) {
       const processing = join(env.inbox, '.processing');
       for (const directory of await readdir(processing)) {
@@ -306,9 +307,43 @@ test('a changed claimed file stays pending and stops that account', async t => {
         }
       }
     }
-    return parse(bytes, extension);
+    return parse(bytes, extension, bank);
   };
   assert.equal(await runInbox(env.options), false);
   assert.deepEqual(env.calls, ['Synthetic Card']);
   assert.deepEqual(await env.pending(), ['first.qfx', 'later.qfx']);
+});
+
+test('real intake accepts SoFi CSV by glob or alias and pending-only files leave the first balance available', async t => {
+  const env = await setup(t);
+  const sofiRoutes = parseAccounts(JSON.stringify({
+    checking: { actualAccount: 'Imaginary SoFi', last4: '0001', filename: 'SoFi0001_Activity*.csv', bank: 'sofi' },
+    chase: { actualAccount: 'Imaginary Chase', last4: '0002', filename: 'Chase*.csv' },
+  }));
+  const options = { ...env.options, routes: sofiRoutes, acceptedExtensions: ['.qfx', '.csv'] as const,
+    allowChaseCsv: false, readStatement: undefined };
+  await env.drop('Chase-rejected.csv', 'synthetic csv');
+  const exportFile = await fixture('sofi-synthetic.csv');
+  const pendingOnly = exportFile.toString().split('\n').slice(0, 2).join('\n');
+  await env.drop('SoFi0001_Activity_pending.csv', pendingOnly);
+  assert.equal(await runInbox(options), true);
+  assert.deepEqual(await env.reasons(), ['Unsupported file extension.\n']);
+  assert.ok(env.reports.includes('checking: skipped pending: 1'));
+  assert.equal((await loadAccounts(env.state, options.warn)).has('checking'), false);
+  assert.deepEqual(env.calls, []);
+
+  await privateDirectory(join(env.inbox, 'checking'));
+  await env.drop('checking/renamed.csv', exportFile);
+  let checked = false;
+  options.importRows = async (account, rows, { balance, setStartingBalance }) => {
+    assert.equal(account, 'Imaginary SoFi');
+    assert.equal(rows.length, 4);
+    assert.deepEqual(balance, { amountMinor: 10440, asOf: '2026-01-04' });
+    assert.equal(setStartingBalance, true);
+    checked = true;
+    return { added: 4, updated: 0, balanceCheck: { date: balance!.asOf, difference: 0n } };
+  };
+  assert.equal(await runInbox(options), true);
+  assert.ok(checked);
+  assert.ok(env.reports.includes('checking: balance check: matches as of 2026-01-04'));
 });

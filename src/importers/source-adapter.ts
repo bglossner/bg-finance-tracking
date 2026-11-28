@@ -7,6 +7,22 @@ export interface NormalizedTransaction {
   readonly imported_id: string;
 }
 
-export interface SourceAdapter<Options, Row extends NormalizedTransaction = NormalizedTransaction> {
-  parse(path: string, options: Options): Promise<{ account: string; rows: Row[] }>;
+export type StatementExtension = '.csv' | '.qfx' | '.ofx';
+
+export interface StatementBalance {
+  /** Signed balance in minor units through this calendar date, inclusively. */
+  readonly asOf: string;
+  readonly amountMinor: number;
 }
+
+export interface ParsedStatement<Row extends NormalizedTransaction> {
+  readonly rows: Row[];
+  readonly balance?: StatementBalance;
+  readonly skippedPending?: number;
+}
+
+export type StatementReader<Row extends NormalizedTransaction> = (
+  contents: Buffer, extension: StatementExtension,
+) => ParsedStatement<Row> | Promise<ParsedStatement<Row>>;
+
+export class InvalidStatement extends Error {}

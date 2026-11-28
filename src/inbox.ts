@@ -1,16 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdtemp, open, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
-import { basename, dirname, extname, join } from 'node:path';
-import { StartingBalanceError, type ImportResult, type ImportRow, type StatementBalance, type StatementImport } from './actual.js';
-import { InvalidStatement } from './importers/actual-file-parser.js';
-import { matchStatement, parseAccounts, parseStatement, readStatementBalance } from './importers/chase.js';
+import { basename, dirname, join } from 'node:path';
+import { StartingBalanceError, type ImportResult, type ImportRow, type StatementImport } from './actual.js';
+import { matchStatement, readStatement, statementExtension, statementHash, type RoutedStatement, type Routes } from './importers/reader-registry.js';
+import { InvalidStatement, type StatementExtension } from './importers/source-adapter.js';
 import { nextExportWindow } from './state/export-window.js';
 import {
   createDataRoot, isMissing, loadAccounts, privateDirectory, saveAccounts, syncDirectory, withIntakeLock, type AccountState,
 } from './state/intake-state.js';
 
-type Routes = ReturnType<typeof parseAccounts>;
 interface ImportOptions {
   dataRoot: string;
   repository: string;
@@ -28,8 +27,9 @@ interface ImportOptions {
 interface Options extends ImportOptions {
   minimumAgeSeconds: number;
   staleDays: number;
-  acceptedExtensions?: readonly string[];
-  parseRows?: typeof parseStatement;
+  acceptedExtensions?: readonly StatementExtension[];
+  allowChaseCsv?: boolean;
+  readStatement?: typeof readStatement;
 }
 
 interface Candidate {
@@ -38,15 +38,7 @@ interface Candidate {
   alias?: string;
 }
 
-interface StatementJob {
-  alias: string;
-  hash: string;
-  rows: ImportRow[];
-  extension: string;
-  balance?: StatementBalance;
-}
-
-type Job = Candidate & StatementJob & {
+type Job = Candidate & RoutedStatement & {
   earliest?: string;
   latest?: string;
 };
@@ -199,8 +191,8 @@ function dates(rows: ImportRow[]) {
 async function prepare(candidate: Candidate, options: Options, blocked: Set<string>): Promise<Job | string> {
   if (candidate.info.isSymbolicLink()) return 'Symbolic links are not accepted.';
   if (!candidate.info.isFile() || candidate.info.nlink !== 1) return 'Expected a standalone regular file.';
-  const extension = extname(candidate.path).toLowerCase();
-  if (!(options.acceptedExtensions ?? ['.qfx', '.ofx', '.csv']).includes(extension)) return 'Unsupported file extension.';
+  const extension = statementExtension(candidate.path);
+  if (!extension || (options.acceptedExtensions && !options.acceptedExtensions.includes(extension))) return 'Unsupported file extension.';
   let contents: Buffer;
   try {
     const copy = await snapshot(candidate);
@@ -212,23 +204,21 @@ async function prepare(candidate: Candidate, options: Options, blocked: Set<stri
   }
   let alias: string;
   try {
-    alias = matchStatement(options.routes, candidate.path, contents, candidate.alias);
+    alias = matchStatement(options.routes, candidate.path, contents, extension, candidate.alias);
   } catch (error) {
     // Matcher messages are fixed strings and contain no statement values.
     return error instanceof Error ? error.message : 'Statement could not be routed.';
   }
-  let rows: ImportRow[];
+  const { bank } = options.routes.get(alias)!;
+  if (extension === '.csv' && bank === 'chase' && options.allowChaseCsv === false) return 'Unsupported file extension.';
   try {
-    rows = await (options.parseRows ?? parseStatement)(contents, extension);
+    const parsed = await (options.readStatement ?? readStatement)(contents, extension, bank);
+    return { ...candidate, ...parsed, alias, extension, ...dates(parsed.rows), hash: statementHash(contents) };
   } catch (error) {
-    if (error instanceof InvalidStatement) return 'Invalid Chase statement.';
+    if (error instanceof InvalidStatement) return bank === 'chase' ? 'Invalid Chase statement.' : error.message;
     blocked.add(alias);
     throw error;
   }
-  return {
-    ...candidate, alias, rows, extension, ...dates(rows), balance: readStatementBalance(contents, extension),
-    hash: createHash('sha256').update(contents).digest('hex'),
-  };
 }
 
 async function withAccounts<T>(options: ImportOptions, run: (
@@ -261,23 +251,29 @@ function signedAmount(cents: bigint): string {
   return `${cents < 0n ? '-' : '+'}${value.slice(0, -2)}.${value.slice(-2)}`;
 }
 
-function reportBalance(options: ImportOptions, job: StatementJob, result: ImportResult): void {
+function reportBalance(options: ImportOptions, job: RoutedStatement, result: ImportResult): void {
   const { alias, extension } = job;
   const check = result.balanceCheck;
   if (check?.difference === 0n) options.report(`${alias}: balance check: matches as of ${check.date}`);
   else if (check) {
     const status = options.showBalanceDifference ? `off by ${signedAmount(check.difference)}` : 'mismatch';
     options.report(`${alias}: balance check: ${status} as of ${check.date}`);
-    options.report(`${alias}: to rebase, use --set-starting-balance ${alias} with a fresh QFX or OFX.`);
+    options.report(`${alias}: to rebase, use --set-starting-balance ${alias} with a fresh statement containing a balance.`);
   } else {
     options.report(`${alias}: balance check: skipped (${extension === '.csv' ? 'CSV has no statement balance' : 'no valid LEDGERBAL'}).`);
   }
 }
 
 async function importJob(
-  options: ImportOptions, job: StatementJob, forced: boolean, previous: AccountState | undefined,
+  options: ImportOptions, job: RoutedStatement, forced: boolean, previous: AccountState | undefined,
   identity: string, now: Date, save: (checkpoint: AccountState) => Promise<void>,
 ): Promise<{ result: ImportResult; duplicate: boolean }> {
+  // A posted-only reader can return no rows while authorizations are still pending.
+  if (job.skippedPending !== undefined && job.rows.length === 0 && !job.balance) {
+    const result = { added: 0, updated: 0 };
+    reportBalance(options, job, result);
+    return { result, duplicate: false };
+  }
   const duplicate = previous?.importedHashes.includes(job.hash) ?? false;
   const result = duplicate && !job.balance ? { added: 0, updated: 0 } :
     await options.importRows(options.routes.get(job.alias)!.actualAccount, job.rows, {
@@ -305,11 +301,11 @@ async function saveCheckpoint(state: string, accounts: Map<string, AccountState>
   accounts.set(alias, checkpoint);
 }
 
-export async function runSingleStatement(options: ImportOptions, job: StatementJob): Promise<ImportResult> {
+export async function runSingleStatement(options: ImportOptions, job: RoutedStatement): Promise<ImportResult> {
   return withAccounts(options, async ({ state, accounts, identities, now }) => {
     const forced = options.setStartingBalance !== undefined;
     if (forced && (options.setStartingBalance !== job.alias || !job.balance)) {
-      throw new Error('Supply a statement with valid LEDGERBAL for the selected alias.');
+      throw new Error('Supply a statement with a valid balance for the selected alias.');
     }
     const { result } = await importJob(options, job, forced, accounts.get(job.alias), identities.get(job.alias)!, now,
       checkpoint => saveCheckpoint(state, accounts, job.alias, checkpoint));
@@ -355,18 +351,19 @@ export async function runInbox(options: Options): Promise<boolean> {
       let added = 0;
       let updated = 0;
       let skipped = 0;
+      let skippedPending: number | undefined;
       const accountJobs = jobs.filter(job => job.alias === alias && !blocked.has(alias) && stateAvailable);
       let forced: Job | undefined;
       if (options.setStartingBalance === alias) {
         for (const job of accountJobs) {
-          if (job.balance && (!forced || job.balance.date >= forced.balance!.date)) forced = job;
+          if (job.balance && (!forced || job.balance.asOf >= forced.balance!.asOf)) forced = job;
         }
         if (forced) {
           // Calculate from the newest ledger snapshot after importing the other files.
           accountJobs.splice(accountJobs.indexOf(forced), 1);
           accountJobs.push(forced);
         } else {
-          options.warn(`${alias}: starting balance was not set. Drop a completed QFX or OFX with valid LEDGERBAL and retry.`);
+          options.warn(`${alias}: starting balance was not set. Drop a completed statement with a valid balance and retry.`);
           success = false;
         }
       }
@@ -391,6 +388,7 @@ export async function runInbox(options: Options): Promise<boolean> {
           updated += result.updated;
           skipped += Math.max(0, job.rows.length - result.added - result.updated);
           await move(job, await destination(annualArchive, job, duplicate ? '-duplicate' : ''));
+          if (job.skippedPending !== undefined) skippedPending = (skippedPending ?? 0) + job.skippedPending;
           files++;
         } catch (error) {
           options.warn(`${alias}: ${error instanceof StartingBalanceError ? error.message :
@@ -402,6 +400,7 @@ export async function runInbox(options: Options): Promise<boolean> {
       const latest = accounts.get(alias)?.latestPostedDate;
       const next = nextExportWindow(latest).from ?? options.cutoff;
       options.report(`${alias}: ${files} files processed (${duplicates} duplicates), ${added} added, ${updated} updated, ${skipped} skipped, latest posted: ${latest ?? 'none'}, next export from: ${next}`);
+      if (skippedPending !== undefined) options.report(`${alias}: skipped pending: ${skippedPending}`);
       if (!latest || Date.parse(latest) < Date.parse(now.toISOString().slice(0, 10)) - options.staleDays * 86_400_000) {
         options.warn(`${alias}: account is stale.`);
       }

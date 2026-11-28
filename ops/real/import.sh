@@ -73,7 +73,7 @@ run_container() (
         --env BGFIN_DATA_DIR=/intake --env BGFIN_ACCOUNTS_FILE=/config/accounts.json \
         --mount "type=bind,source=$BGFIN_DATA_DIR,target=/intake" \
         --mount "type=bind,source=$BGFIN_ACCOUNTS_FILE,target=/config/accounts.json,readonly" \
-        --entrypoint timeout "$job_image" -k 10s 10m node dist/src/inbox-cli.js --qfx-only "$@"
+        --entrypoint timeout "$job_image" -k 10s 10m node dist/src/inbox-cli.js --qfx-or-bank-csv "$@"
 )
 
 status=0
@@ -92,12 +92,13 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
         else print $1, "balance check: mismatch as of", $9
     }
     /^[A-Za-z0-9_-]+: balance check: (matches|mismatch) as of [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ ||
-    /^[A-Za-z0-9_-]+: balance check: skipped \(no valid LEDGERBAL\)\.$/ ||
+    /^[A-Za-z0-9_-]+: balance check: skipped \((no valid LEDGERBAL|CSV has no statement balance)\)\.$/ ||
+    /^[A-Za-z0-9_-]+: skipped pending: [0-9]+$/ ||
     /^[A-Za-z0-9_-]+: Starting balance is ambiguous\. Keep one standalone opening transaction before retrying\.$/ ||
     /^[A-Za-z0-9_-]+: Actual supports opening dates from 1995-01-01 onward\.$/ ||
-    /^[A-Za-z0-9_-]+: starting balance was not set\. Drop a completed QFX or OFX with valid LEDGERBAL and retry\.$/ { print }
-    /^[A-Za-z0-9_-]+: to rebase, use --set-starting-balance [A-Za-z0-9_-]+ with a fresh QFX or OFX\.$/ {
-        if ($1 == $6 ":") print $1, "to rebase, use --set-starting-balance", $6, "with a fresh QFX."
+    /^[A-Za-z0-9_-]+: starting balance was not set\. Drop a completed statement with a valid balance and retry\.$/ { print }
+    /^[A-Za-z0-9_-]+: to rebase, use --set-starting-balance [A-Za-z0-9_-]+ with a fresh statement containing a balance\.$/ {
+        if ($1 == $6 ":") print
     }
     END { printf "files=%.0f duplicates=%.0f added=%.0f updated=%.0f skipped=%.0f stale=%.0f\n",
         files, duplicates, added, updated, skipped, stale }') || status=$?

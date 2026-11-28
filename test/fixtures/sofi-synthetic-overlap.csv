@@ -1,0 +1,6 @@
+Date,Description,Type,Amount,Current balance,Status
+2026-01-06,Imaginary Refund,REFUND,2.22,103.41,Posted
+2026-01-05,Imaginary Moon Shop,DEBIT_CARD,-3.21,101.19,Posted
+2026-01-04,Imaginary Transfer,TRANSFER,-4.20,104.40,Posted
+2026-01-04,"Imaginary Cart, ""Orbit""",DEBIT_CARD,-0.70,108.60,Posted
+2026-01-04,"Imaginary Cart, ""Orbit""",DEBIT_CARD,-0.70,109.30,Posted

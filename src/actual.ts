@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type * as Actual from '@actual-app/api';
-import type { NormalizedTransaction } from './importers/source-adapter.js';
+import type { NormalizedTransaction, StatementBalance } from './importers/source-adapter.js';
 
 type ActualApi = Pick<typeof Actual,
   'init' | 'downloadBudget' | 'getAccounts' | 'importTransactions' | 'sync' | 'shutdown'>;
@@ -9,11 +9,6 @@ type StatementApi = ActualApi & Pick<typeof Actual,
 type ActualClient = Awaited<ReturnType<ActualApi['init']>>;
 
 const startingBalanceId = 'bgfin:starting-balance';
-
-export interface StatementBalance {
-  date: string;
-  amountMinor: number;
-}
 
 export interface StatementImport {
   balance?: StatementBalance;
@@ -154,13 +149,13 @@ async function setOpeningTransaction(
 ): Promise<void> {
   const transactions = await accountTransactions(api, accountId);
   const opening = startingTransaction(transactions);
-  const through = await balanceThrough(api, accountId, balance.date);
+  const through = await balanceThrough(api, accountId, balance.asOf);
   if (opening && !Number.isSafeInteger(opening.amount)) throw new Error('Actual opening amount exceeds the supported range.');
-  const previous = opening && opening.date <= balance.date ? BigInt(opening.amount) : 0n;
+  const previous = opening && opening.date <= balance.asOf ? BigInt(opening.amount) : 0n;
   const amount = Number(BigInt(balance.amountMinor) - through + previous);
   if (!Number.isSafeInteger(amount)) throw new Error('Starting balance exceeds the supported range.');
 
-  const date = openingDate(cutoff, balance.date, transactions.filter(row => row.id !== opening?.id).map(row => row.date));
+  const date = openingDate(cutoff, balance.asOf, transactions.filter(row => row.id !== opening?.id).map(row => row.date));
   const fields = { amount, date, imported_id: startingBalanceId, starting_balance_flag: true };
   if (opening) {
     if (opening.amount !== amount || opening.date !== date || opening.imported_id !== startingBalanceId || !opening.starting_balance_flag) {
@@ -204,7 +199,7 @@ export async function importIntoActual(
       if (statement.setStartingBalance && statement.balance) {
         const dates = transactions.filter(row => row.id !== opening?.id).map(row => row.date);
         if (!statement.skipTransactions) for (const row of rows) dates.push(row.postedDate);
-        openingDate(statement.cutoff, statement.balance.date, dates);
+        openingDate(statement.cutoff, statement.balance.asOf, dates);
       }
       if (opening && !opening.imported_id) {
         await client.send('transactions-batch-update', {
@@ -226,7 +221,7 @@ export async function importIntoActual(
     }
     await api.sync();
     if (statement?.balance) {
-      const { date, amountMinor } = statement.balance;
+      const { asOf: date, amountMinor } = statement.balance;
       const difference = await balanceThrough(statementApi, accountId, date) - BigInt(amountMinor);
       return { added: result.added.length, updated: result.updated.length, balanceCheck: { date, difference } };
     }

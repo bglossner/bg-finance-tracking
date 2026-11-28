@@ -1,4 +1,6 @@
 {
   "example-checking": { "actualAccount": "Synthetic Checking", "last4": "1234", "filename": "@(checking-*.csv|Chase1234_Activity*.[qQ][fF][xX])" },
-  "example-card": { "actualAccount": "Synthetic Card", "last4": "5678", "filename": "@(card-*.csv|Chase5678_Activity*.[qQ][fF][xX])" }
+  "example-card": { "actualAccount": "Synthetic Card", "last4": "5678", "filename": "@(card-*.csv|Chase5678_Activity*.[qQ][fF][xX])" },
+  "example-sofi-checking": { "bank": "sofi", "actualAccount": "Imaginary SoFi Checking", "last4": "0001", "filename": "SoFi0001_Activity*.[cC][sS][vV]" },
+  "example-sofi-savings": { "bank": "sofi", "actualAccount": "Imaginary SoFi Savings", "last4": "0002", "filename": "SoFi0002_Activity*.[cC][sS][vV]" }
 }

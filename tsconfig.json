@@ -4,6 +4,7 @@
     "target": "ES2022",
     "types": ["node"],
     "strict": true,
+    "allowJs": true,
     "skipLibCheck": true,
     "noEmitOnError": true,
     "rootDir": ".",

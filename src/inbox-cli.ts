@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { runInbox } from './inbox.js';
-import { parseAccounts } from './importers/chase.js';
+import { parseAccounts } from './importers/reader-registry.js';
 import { quietActual, statementSettings } from './statement-config.js';
 
 function integerSetting(key: string, fallback: number): number {
@@ -14,9 +14,9 @@ function integerSetting(key: string, fallback: number): number {
 async function main() {
   let values;
   try {
-    ({ values } = parseArgs({ options: { 'qfx-only': { type: 'boolean' }, 'set-starting-balance': { type: 'string' } } }));
+    ({ values } = parseArgs({ options: { 'qfx-only': { type: 'boolean' }, 'qfx-or-bank-csv': { type: 'boolean' }, 'set-starting-balance': { type: 'string' } } }));
   } catch {
-    throw new Error('Usage: inbox-cli.js [--qfx-only] [--set-starting-balance ALIAS]');
+    throw new Error('Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]');
   }
   const contents = await readFile(process.env.BGFIN_ACCOUNTS_FILE ?? 'config/accounts.json', 'utf8').catch(() => {
     throw new Error('Cannot read accounts configuration. Set BGFIN_ACCOUNTS_FILE or create config/accounts.json.');
@@ -27,7 +27,8 @@ async function main() {
   const complete = await quietActual(() => runInbox({
     ...options, report, warn, setStartingBalance: values['set-starting-balance'],
     showBalanceDifference: process.stdout.isTTY,
-    acceptedExtensions: values['qfx-only'] ? ['.qfx'] : undefined,
+    acceptedExtensions: values['qfx-only'] ? ['.qfx'] : values['qfx-or-bank-csv'] ? ['.qfx', '.csv'] : undefined,
+    allowChaseCsv: !values['qfx-or-bank-csv'],
     minimumAgeSeconds: integerSetting('BGFIN_MIN_FILE_AGE_SECONDS', 10),
     staleDays: integerSetting('BGFIN_STALE_DAYS', 10),
   }));

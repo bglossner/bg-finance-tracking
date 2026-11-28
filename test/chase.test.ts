@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { validateParserResult } from '../src/importers/actual-file-parser.js';
-import { chase, matchStatement, normalizeCsv, normalizeOfx, ofxAccountSuffix, parseAccounts, readStatementBalance, routeAccount, toCents } from '../src/importers/chase.js';
+import { normalizeCsv, normalizeOfx, ofxAccountSuffix, readStatementBalance } from '../src/importers/chase.js';
+import { toCents } from '../src/importers/money.js';
+import { matchStatement, parseAccounts, readStatementFile } from '../src/importers/reader-registry.js';
 
 const routes = parseAccounts(JSON.stringify({
-  checking: { actualAccount: 'Synthetic Checking', last4: '1234', filename: 'checking-*.csv' },
-  card: { actualAccount: 'Synthetic Card', last4: '5678', filename: 'card-*.csv' },
+  checking: { actualAccount: 'Synthetic Checking', last4: '1234', filename: 'checking-*' },
+  card: { actualAccount: 'Synthetic Card', last4: '5678', filename: 'card-*' },
 }));
 const fixture = (name: string) => join('test/fixtures', name);
 const native = { skip: process.env.BGFIN_CONTAINER_TESTS !== '1' && 'Requires the Docker job image (npm run test:container)' };
@@ -23,12 +25,12 @@ test('converts decimal strings into exact cents', () => {
 test('reads only the ledger balance and applies Chase card debt signs', async () => {
   const checking = await readFile(fixture('checking-synthetic.qfx'), 'utf8');
   const card = await readFile(fixture('card-synthetic.qfx'), 'utf8');
-  assert.deepEqual(readStatementBalance(Buffer.from(checking), '.qfx'), { date: '2026-01-02', amountMinor: 5000 });
-  assert.deepEqual(readStatementBalance(Buffer.from(card), '.qfx'), { date: '2026-01-02', amountMinor: -2005 });
+  assert.deepEqual(readStatementBalance(Buffer.from(checking), '.qfx'), { asOf: '2026-01-02', amountMinor: 5000 });
+  assert.deepEqual(readStatementBalance(Buffer.from(card), '.qfx'), { asOf: '2026-01-02', amountMinor: -2005 });
   assert.deepEqual(readStatementBalance(Buffer.from(card.replace('>20.05<', '>-20.05<')), '.ofx'),
-    { date: '2026-01-02', amountMinor: -2005 });
+    { asOf: '2026-01-02', amountMinor: -2005 });
   assert.deepEqual(readStatementBalance(Buffer.from(checking.replace('50.00<DTASOF>20260102',
-    '-0,0100</BALAMT><DTASOF>20260102</DTASOF>')), '.ofx'), { date: '2026-01-02', amountMinor: -1 });
+    '-0,0100</BALAMT><DTASOF>20260102</DTASOF>')), '.ofx'), { asOf: '2026-01-02', amountMinor: -1 });
   assert.equal(readStatementBalance(Buffer.from(checking), '.csv'), undefined);
 });
 
@@ -51,15 +53,20 @@ test('treats absent, nested, duplicate, malformed and inexact ledger balances as
   }
 });
 
-test('matches basenames, account suffixes and explicit aliases; fails closed on conflicts', () => {
-  assert.equal(routeAccount(routes, '/private/card-fake.csv'), 'Synthetic Card');
-  assert.equal(routeAccount(routes, 'fake.qfx', '1234'), 'Synthetic Checking');
-  assert.equal(routeAccount(routes, 'renamed.csv', undefined, 'checking'), 'Synthetic Checking');
-  assert.throws(() => routeAccount(routes, 'unknown.csv'), /Unmatched/);
-  assert.throws(() => routeAccount(routes, 'card-fake.csv', '1234'), /Ambiguous/);
-  assert.throws(() => routeAccount(routes, 'card-fake.csv', '9999'), /conflicts/);
-  assert.throws(() => routeAccount(routes, 'fake.qfx', '1234', 'card'), /conflicts/);
-  assert.throws(() => routeAccount(routes, 'fake.qfx', undefined, 'constructor'), /Unknown/);
+test('matches basenames, account suffixes and explicit aliases; fails closed on conflicts', async () => {
+  const ofx = await readFile(fixture('checking-synthetic.qfx'));
+  const csv = Buffer.alloc(0);
+  const withId = (id: string) => Buffer.from(ofx.toString().replace('0000001234', id));
+  assert.equal(routes.get('checking')?.bank, 'chase');
+  assert.equal(matchStatement(routes, '/private/card-fake.csv', csv, '.csv'), 'card');
+  assert.equal(matchStatement(routes, 'fake.qfx', ofx, '.qfx'), 'checking');
+  assert.equal(matchStatement(routes, 'renamed.csv', csv, '.csv', 'checking'), 'checking');
+  assert.throws(() => matchStatement(routes, 'unknown.csv', csv, '.csv'), /Unmatched/);
+  assert.throws(() => matchStatement(routes, 'card-fake.qfx', ofx, '.qfx'), /Ambiguous/);
+  assert.throws(() => matchStatement(routes, 'fake.qfx', withId('0000009999'), '.qfx'), /Unmatched/);
+  assert.throws(() => matchStatement(routes, 'card-fake.qfx', withId('0000009999'), '.qfx'), /conflicts/);
+  assert.throws(() => matchStatement(routes, 'fake.qfx', ofx, '.qfx', 'card'), /conflicts/);
+  assert.throws(() => matchStatement(routes, 'fake.qfx', ofx, '.qfx', 'constructor'), /Unknown/);
   assert.throws(() => parseAccounts('{"checking":{"actualAccount":"Fake","last4":"000001234","filename":"*.csv"}}'), /Invalid accounts/);
 });
 
@@ -77,11 +84,11 @@ test('routes a hyphenated ACCTID by its explicit suffix and rejects malformed su
   const contents = await readFile(fixture('checking-synthetic.qfx'), 'utf8');
   const withId = (id: string) => Buffer.from(contents.replace('0000001234', id));
   for (const id of ['0000005678-1234', 'Xx**-1234']) {
-    assert.equal(matchStatement(routes, 'renamed.qfx', withId(id)), 'checking');
-    assert.throws(() => matchStatement(routes, 'renamed.qfx', withId(id), 'card'), /conflicts/);
+    assert.equal(matchStatement(routes, 'renamed.qfx', withId(id), '.qfx'), 'checking');
+    assert.throws(() => matchStatement(routes, 'renamed.qfx', withId(id), '.qfx', 'card'), /conflicts/);
   }
   for (const id of ['0000005678-01234', '0000005678-234', '0000-5678-1234', '-1234']) {
-    assert.throws(() => matchStatement(routes, 'renamed.qfx', withId(id), 'checking'), /Invalid statement account/);
+    assert.throws(() => matchStatement(routes, 'renamed.qfx', withId(id), '.qfx', 'checking'), /Invalid statement account/);
   }
 });
 
@@ -119,7 +126,7 @@ for (const [file, account, amounts] of [
   ['card-synthetic.csv', 'Synthetic Card', [-10, -10, 20]],
 ] as const) {
   test(`Actual parses ${file}`, native, async () => {
-    const result = await chase.parse(fixture(file), { routes });
+    const result = await readStatementFile(fixture(file), { routes });
     assert.equal(result.account, account);
     assert.deepEqual(result.rows.map(row => row.amountMinor), amounts);
     assert.match(result.rows[0].payee ?? '', /^Imaginary/);
@@ -133,8 +140,8 @@ test('accepts missing ACCTID only with an explicit alias and parses .ofx', nativ
     const path = join(directory, 'checking-synthetic.ofx');
     const contents = await readFile(fixture('checking-synthetic.qfx'), 'utf8');
     await writeFile(path, contents.replace('0000001234', ''));
-    await assert.rejects(chase.parse(path, { routes }), /Supply --account explicitly/);
-    const result = await chase.parse(path, { routes, alias: 'checking' });
+    await assert.rejects(readStatementFile(path, { routes }), /Supply --account explicitly/);
+    const result = await readStatementFile(path, { routes, alias: 'checking' });
     assert.equal(result.rows[0].imported_id, 'fake-qfx-1');
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -148,7 +155,7 @@ test('rejects malformed date and amount tokens even if Actual normalizes them', 
     const contents = await readFile(fixture('checking-synthetic.qfx'), 'utf8');
     for (const input of [contents.replace('20260101120000', '20260231120000'), contents.replace('TRNAMT>-0.10', 'TRNAMT>-0.100000000000000001')]) {
       await writeFile(path, input);
-      await assert.rejects(chase.parse(path, { routes }), /invalid amount|disagrees/);
+      await assert.rejects(readStatementFile(path, { routes }), /invalid amount|disagrees/);
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -168,7 +175,7 @@ test('imports posted rows from OFX with missing or malformed ledger fields', nat
     contents.replace('</AVAILBAL>', '</AVAILBAL><LEDGERBAL><BALAMT><DTASOF>20260102</LEDGERBAL>'),
   ]) {
     await writeFile(path, input);
-    const statement = await chase.parse(path, { routes });
+    const statement = await readStatementFile(path, { routes });
     assert.equal(statement.balance, undefined);
     assert.equal(statement.rows.length, 1);
   }

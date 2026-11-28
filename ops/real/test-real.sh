@@ -50,14 +50,17 @@ case "$1 $2" in
         [[ " $* " == *' --network bgfin-real_default '* && " $* " == *' --log-driver none '* ]]
         [[ " $* " == *"source=$BGFIN_REAL_ROOT/intake,target=/intake "* ]]
         [[ " $* " == *"source=$BGFIN_REAL_ROOT/config/accounts.json,target=/config/accounts.json,readonly "* ]]
-        [[ " $* " == *'bgfin-job:real -k 10s 10m node dist/src/inbox-cli.js --qfx-only '* ]]
+        [[ " $* " == *'bgfin-job:real -k 10s 10m node dist/src/inbox-cli.js --qfx-or-bank-csv '* ]]
         [[ " $* " == *' --env ACTUAL_SERVER_PASSWORD '* && " $* " != *'FAKE_PRIVATE'* ]]
         [[ $ACTUAL_SERVER_PASSWORD == 'FAKE_PRIVATE=$(touch INJECTION)' ]]
         if [[ -n ${TEST_BALANCE_LINES-} ]]; then
             [[ ${@: -2} == '--set-starting-balance chase-checking' ]]
             if [[ -n ${TEST_REQUIRE_TTY-} ]]; then [[ " $* " == *' --tty '* ]]; fi
             printf '%s\n' 'chase-checking: balance check: off by -123.45 as of 2026-01-02' \
-                'chase-checking: to rebase, use --set-starting-balance chase-checking with a fresh QFX or OFX.' \
+                'chase-checking: to rebase, use --set-starting-balance chase-checking with a fresh statement containing a balance.' \
+                'sofi-checking: skipped pending: 2' \
+                'sofi-checking: skipped pending: 45 private trailing text' \
+                'sofi-checking: balance check: skipped (CSV has no statement balance).' \
                 'chase-card: balance check: matches as of 2026-01-02' \
                 'chase-card: balance check: off by -456.78 as of 2026-01-02 private trailing text'
         fi
@@ -151,8 +154,10 @@ refuse 'Unknown account alias for --set-starting-balance' "$ops_real/import.sh" 
 refuse 'Usage: import.sh' "$ops_real/import.sh" --set-starting-balance
 output=$(TEST_BALANCE_LINES=1 "$ops_real/import.sh" --set-starting-balance chase-checking)
 [[ $output == *'chase-checking: balance check: mismatch as of 2026-01-02'* ]]
-[[ $output == *'chase-checking: to rebase, use --set-starting-balance chase-checking with a fresh QFX.'* ]]
+[[ $output == *'chase-checking: to rebase, use --set-starting-balance chase-checking with a fresh statement containing a balance.'* ]]
 [[ $output == *'chase-card: balance check: matches as of 2026-01-02'* ]]
+[[ $output == *'sofi-checking: skipped pending: 2'* && $output == *'sofi-checking: balance check: skipped (CSV has no statement balance).'* ]]
+[[ $output != *'private trailing text'* ]]
 [[ $output != *'-123.45'* && $output != *'-456.78'* ]]
 output=$(TEST_BALANCE_LINES=1 TEST_REQUIRE_TTY=1 script -q -e -c "'$ops_real/import.sh' --set-starting-balance chase-checking" /dev/null)
 [[ $output == *'chase-checking: balance check: off by -123.45 as of 2026-01-02'* && $output != *'-456.78'* ]]

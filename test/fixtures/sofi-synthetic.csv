@@ -1,0 +1,6 @@
+Date,Description,Type,Amount,Current balance,Status
+2026-01-05,Imaginary Moon Shop,DEBIT_CARD,-3.21,,In Progress
+2026-01-04,Imaginary Transfer,TRANSFER,-4.20,104.40,Posted
+2026-01-04,"Imaginary Cart, ""Orbit""",DEBIT_CARD,-0.70,108.60,Posted
+2026-01-04,"Imaginary Cart, ""Orbit""",DEBIT_CARD,-0.70,109.30,Posted
+2026-01-03,Imaginary Pay,DIRECT_DEPOSIT,10.00,110.00,Posted

@@ -18,7 +18,7 @@ async function main() {
       if (positionals.length !== 1 || !values.file) {
         throw new Error('Usage: cli.js import --file PATH [--account ALIAS] [--dry-run | --set-starting-balance ALIAS]');
       }
-      const { chase, parseAccounts } = await import('./importers/chase.js');
+      const { readStatementFile, parseAccounts } = await import('./importers/reader-registry.js');
       const config = await readFile(process.env.BGFIN_ACCOUNTS_FILE ?? 'config/accounts.json', 'utf8').catch(() => {
         throw new Error('Cannot read accounts configuration. Set BGFIN_ACCOUNTS_FILE or create config/accounts.json.');
       });
@@ -27,21 +27,23 @@ async function main() {
       if (setStartingBalance !== undefined && (values['dry-run'] || (values.account !== undefined && values.account !== setStartingBalance))) {
         throw new Error('--set-starting-balance requires a live import for the same alias as --account.');
       }
-      const statement = await quietActual(() => chase.parse(values.file!, { routes, alias: values.account ?? setStartingBalance }));
-      const { rows } = statement;
+      const statement = await quietActual(() => readStatementFile(values.file!, { routes, alias: values.account ?? setStartingBalance }));
+      const { rows, skippedPending } = statement;
       if (values['dry-run']) {
         const dates = rows.map(row => row.postedDate).sort();
-        console.log(JSON.stringify({ validated: rows.length, from: dates[0] ?? null, through: dates.at(-1) ?? null }));
+        console.log(JSON.stringify({ validated: rows.length, from: dates[0] ?? null, through: dates.at(-1) ?? null, skippedPending }));
         return;
       }
+      if (setStartingBalance !== undefined && !statement.balance) {
+        throw new Error('Supply a statement with a valid balance for the selected alias.');
+      }
       const options = await statementSettings(process.env, routes);
-      if (setStartingBalance !== undefined && !statement.balance) throw new Error('Supply a statement with valid LEDGERBAL for the selected alias.');
       const warn = console.error.bind(console);
       try {
         const { added, updated } = await quietActual(() => runSingleStatement({
           ...options, report: warn, warn, setStartingBalance, showBalanceDifference: process.stderr.isTTY,
         }, statement));
-        console.log(JSON.stringify({ added, updated }));
+        console.log(JSON.stringify({ added, updated, skippedPending }));
       } catch (error) {
         console.error(error instanceof StartingBalanceError ? error.message :
           'Actual import failed. Check the server, budget configuration and account mapping.');

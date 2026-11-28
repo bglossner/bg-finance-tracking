@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { InvalidStatement } from './source-adapter.js';
 
 const apiPackage = '@actual-app/api';
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.resolve(apiPackage)), 'utf8')) as { version: string };
@@ -13,8 +14,6 @@ interface HandlerOfxRow {
 }
 
 type Result = { format: 'csv'; rows: string[][] } | { format: 'ofx'; rows: { amount: number; postedDate: string; fitid?: string; payee?: string }[] };
-
-export class InvalidStatement extends Error {}
 
 function mismatch(): Error {
   return new Error(`Unsupported statement parser response from ${apiPackage} ${version}. Check parser compatibility.`);

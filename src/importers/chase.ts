@@ -1,57 +1,11 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, extname, join, matchesGlob } from 'node:path';
-import { parseImportRows, type ImportRow, type StatementBalance } from '../actual.js';
-import type { SourceAdapter } from './source-adapter.js';
-import { InvalidStatement, parseActualFile } from './actual-file-parser.js';
-
-interface AccountRoute {
-  actualAccount: string;
-  last4: string;
-  filename: string;
-}
-
-type Routes = ReadonlyMap<string, AccountRoute>;
-
-export function parseAccounts(contents: string): Routes {
-  try {
-    const config: unknown = JSON.parse(contents);
-    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error();
-    const routes = new Map<string, AccountRoute>();
-    for (const [alias, value] of Object.entries(config)) {
-      if (!alias.trim() || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error();
-      const { actualAccount, last4, filename } = value;
-      if (typeof actualAccount !== 'string' || !actualAccount.trim() ||
-          typeof last4 !== 'string' || !/^\d{4}$/.test(last4) ||
-          typeof filename !== 'string' || !filename.trim() || /[/\\]/.test(filename)) throw new Error();
-      routes.set(alias, { actualAccount, last4, filename });
-    }
-    return routes;
-  } catch {
-    throw new Error('Invalid accounts configuration. Expected aliases with actualAccount, last4 and filename.');
-  }
-}
-
-export function matchAccount(routes: Routes, path: string, last4?: string, alias?: string): string {
-  const filename = basename(path);
-  const matches = [...routes].filter(([, route]) =>
-    matchesGlob(filename, route.filename) || (last4 !== undefined && route.last4 === last4));
-  if (alias !== undefined) {
-    const route = routes.get(alias);
-    if (!route) throw new Error('Unknown account alias.');
-    if (last4 !== undefined && route.last4 !== last4) throw new Error('Statement account conflicts with the selected alias.');
-    return alias;
-  }
-  if (matches.length !== 1) throw new Error(matches.length ? 'Ambiguous statement account.' : 'Unmatched statement account.');
-  const [matchedAlias, route] = matches[0];
-  if (last4 !== undefined && route.last4 !== last4) throw new Error('Statement account conflicts with the filename match.');
-  return matchedAlias;
-}
-
-export function routeAccount(routes: Routes, path: string, last4?: string, alias?: string): string {
-  return routes.get(matchAccount(routes, path, last4, alias))!.actualAccount;
-}
+import { join } from 'node:path';
+import { parseImportRows, type ImportRow } from '../actual.js';
+import { toCents } from './money.js';
+import { parseActualFile } from './actual-file-parser.js';
+import { InvalidStatement, type StatementBalance, type StatementReader } from './source-adapter.js';
 
 // Actual's parser returns transactions only. Validate the statement envelope
 // before reading routing or ledger metadata from its response.
@@ -115,7 +69,7 @@ export function readStatementBalance(contents: Buffer, extension: string): State
     if (raw.length > 32 || !parts || !(parts[2] || parts[3]) || /[1-9]/.test(parts[3]?.slice(2) ?? '')) return undefined;
     const cents = toCents(`${parts[1]}${parts[2] || '0'}.${(parts[3] ?? '').padEnd(2, '0').slice(0, 2)}`);
     // Chase card exports can express debt as a positive balance owed.
-    return { date, amountMinor: statement.card && cents > 0 ? -cents : cents };
+    return { asOf: date, amountMinor: statement.card && cents > 0 ? -cents : cents };
   } catch {
     return undefined;
   }
@@ -133,14 +87,6 @@ function transactionParserInput(contents: Buffer): Buffer {
   return Buffer.from(statement.last4 === undefined
     ? text.replace(/<ACCTID\s*>\s*(?:<\/ACCTID\s*>)?(?=\s*<)/g, '')
     : text, 'latin1');
-}
-
-export function toCents(value: string): number {
-  const match = /^([+-]?)(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
-  if (!match) throw new Error('Statement has an invalid amount.');
-  const cents = BigInt(match[2]) * 100n + BigInt((match[3] ?? '').padEnd(2, '0'));
-  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Statement amount exceeds the supported range.');
-  return Number(match[1] === '-' ? -cents : cents);
 }
 
 const checkingHeader = ['Details', 'Posting Date', 'Description', 'Amount', 'Type', 'Balance', 'Check or Slip #'];
@@ -207,15 +153,6 @@ export function normalizeOfx(rows: readonly {
   });
 }
 
-export function matchStatement(routes: Routes, path: string, contents: Buffer, alias?: string): string {
-  const isOfx = extname(path).toLowerCase() !== '.csv';
-  const last4 = isOfx ? ofxAccountSuffix(contents) : undefined;
-  if (isOfx && last4 === undefined && alias === undefined) {
-    throw new Error('Statement has no account identifier. Supply --account explicitly.');
-  }
-  return matchAccount(routes, path, last4, alias);
-}
-
 export async function parseStatement(contents: Buffer, extension: string): Promise<ImportRow[]> {
   const format = extension === '.csv' ? 'csv' : 'ofx';
   const directory = await mkdtemp(join(tmpdir(), 'bgfin-statement-'));
@@ -236,16 +173,7 @@ export async function parseStatement(contents: Buffer, extension: string): Promi
   }
 }
 
-export const chase = {
-  async parse(path, { routes, alias }) {
-    const extension = extname(path).toLowerCase();
-    if (!['.csv', '.qfx', '.ofx'].includes(extension)) throw new Error('Expected a Chase CSV, QFX or OFX file.');
-    const contents = await readFile(path).catch(() => { throw new Error('Cannot read statement file.'); });
-    const matched = matchStatement(routes, path, contents, alias);
-    return {
-      account: routes.get(matched)!.actualAccount, alias: matched, extension,
-      rows: await parseStatement(contents, extension), balance: readStatementBalance(contents, extension),
-      hash: createHash('sha256').update(contents).digest('hex'),
-    };
-  },
-} satisfies SourceAdapter<{ routes: Routes; alias?: string }, ImportRow>;
+export const readChaseStatement: StatementReader<ImportRow> = async (contents, extension) => ({
+  rows: await parseStatement(contents, extension),
+  balance: readStatementBalance(contents, extension),
+});

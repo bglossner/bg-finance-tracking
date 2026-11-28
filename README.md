@@ -151,7 +151,8 @@ transaction and checks the summary totals against the postings. Reconciliation
 uses `Ending balance as of …` and its date. For
 an undated ending balance it uses the latest posting date. Without an ending
 balance it uses the latest day's running balance when the order can establish a
-unique close. Deposit credits are positive and debits are negative.
+unique close. A supplied opening balance can resolve same-day order. Deposit
+credits are positive and debits are negative.
 An empty export without a balance leaves the first import checkpoint unset.
 
 Card CSV has `Posted Date,Reference Number,Payee,Address,Amount`. The scrubbed

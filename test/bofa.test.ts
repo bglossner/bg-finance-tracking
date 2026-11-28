@@ -56,6 +56,9 @@ test('uses the last posting date for an undated summary and a unique closing run
   assert.deepEqual((await parse(descending)).balance, { amountMinor: 2000, asOf: '2026-01-04' });
   const ambiguous = `${depositHeader}\n01/04/2026,Imaginary one,-1,30\n01/04/2026,Imaginary two,1,31`;
   assert.equal((await parse(ambiguous)).balance, undefined);
+  const anchored = `${depositHeader}\n01/04/2026,Beginning balance,,30\n01/04/2026,Imaginary one,1,31\n01/04/2026,Imaginary two,-1,30`;
+  assert.deepEqual((await parse(anchored)).balance, { amountMinor: 3000, asOf: '2026-01-04' });
+  assert.equal((await parse(anchored.replace('balance,,30', 'balance,,29'))).balance, undefined);
 });
 
 test('preserves card signs and opaque reference digits, with no statement balance', async () => {
@@ -91,7 +94,11 @@ test('rejects an incomplete deposit table when the summary totals or opening bal
     deposit.trimEnd().split('\n').slice(0, -1).join('\n'),
     deposit.replace(',"2,219.44"\n\n', ',"2,319.44"\n\n'),
     deposit.replace(',,"1,000.00"\n01/02', ',,"2,000.00"\n01/02'),
+    deposit.replace('01/01/2026,Beginning balance as of 01/01/2026', '01/01/2026,Beginning balance as of 12/31/2025'),
+    `Description,,Summary Amt.\nEnding balance as of 01/05/2026,,1000\n${depositHeader}`,
   ]) await assert.rejects(parse(body), /summary does not match its transaction rows/);
+  const impossible = `Description,,Summary Amt.\nBeginning balance as of 01/06/2026,,1000\nEnding balance as of 01/05/2026,,1000\n${depositHeader}`;
+  await assert.rejects(parse(impossible), /before its opening balance date/);
 });
 
 test('a balance-free empty export leaves the next deposit eligible to set its opening balance', async t => {

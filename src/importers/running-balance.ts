@@ -27,18 +27,18 @@ function dayBalances(rows: BalanceRow[]) {
   return possibilities;
 }
 
-export function runningStatementBalance(balances: Map<string, BalanceRow[]>): StatementBalance | undefined {
+export function runningStatementBalance(balances: Map<string, BalanceRow[]>, opening?: number): StatementBalance | undefined {
   const dates = [...balances.keys()].sort();
   const asOf = dates.at(-1);
   if (!asOf) return undefined;
-  let closing = new Set<bigint>();
+  let closing = opening === undefined ? new Set<bigint>() : new Set([BigInt(opening)]);
   for (const date of dates) {
     const candidates = dayBalances(balances.get(date)!);
     const connected = candidates.filter(candidate => closing.has(candidate.opening));
+    if (opening !== undefined && !connected.length) return undefined;
     // Earlier posted days can break a tie. If a day cannot connect to the
     // previous close, start from that day's independently possible balances.
     closing = new Set((connected.length ? connected : candidates).map(candidate => candidate.closing));
   }
   if (closing.size === 1) return { asOf, amountMinor: Number([...closing][0]) };
 }
-

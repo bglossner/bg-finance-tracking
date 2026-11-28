@@ -15,6 +15,7 @@ const to = '2026-01-06';
 const cardHeader = 'Posted Date,Reference Number,Payee,Address,Amount';
 const cardResponse = (body, filename = 'January2026_0004.csv') =>
   new Response(body, { headers: { 'Content-Disposition': `attachment;filename="${filename}"` } });
+const isDetails = spec => new URL(spec.path, origin).pathname === '/myaccounts/brain/redirect.go';
 
 function load(globals = {}) {
   const module = { exports: {} };
@@ -147,7 +148,7 @@ test('reads fresh card period IDs, combines adjacent statements and filters the 
     assert.equal(url.searchParams.get('adx'), card.id);
     assert.equal(spec.method, 'GET');
     if (url.pathname === '/myaccounts/brain/redirect.go') {
-      assert.equal(spec.allowSameOriginRedirect, true);
+      assert.equal(spec.allowSameOriginRedirect, undefined);
       assert.equal(url.searchParams.get('target'), 'acctDetails');
       return new Response(html);
     }
@@ -160,6 +161,7 @@ test('reads fresh card period IDs, combines adjacent statements and filters the 
     requested.push(id);
     if (id === 'fake-close-jan') return cardResponse(fixture('card'));
     return cardResponse('Posted Date,Reference Number,Address,Payee,Amount\n' +
+      '01/03/2026,000000000000002,,Imaginary payment,+20.0\n' +
       '01/03/2026,000000000000003,Imaginary address,Imaginary later on close day,1.23\n' +
       '01/07/2026,000000000000004,,Imaginary after range,0.01', 'Current_0004.csv');
   } };
@@ -167,6 +169,7 @@ test('reads fresh card period IDs, combines adjacent statements and filters the 
   const csv = await response.text();
   assert.deepEqual(requested, ['fake-close-jan', 'fake-current']);
   assert.match(csv, /Imaginary Moon/);
+  assert.equal([...csv.matchAll(/000000000000002/g)].length, 1);
   assert.match(csv, /"Imaginary later on close day","Imaginary address"/);
   assert.doesNotMatch(csv, /after range|fake-current|fake-card-token/);
   assert.deepEqual({ ...bofaAdapter.validateResponse(csv, card, from, to) }, { ok: true });
@@ -178,7 +181,7 @@ test('reads fresh card period IDs, combines adjacent statements and filters the 
 test('rejects card responses from another account or month and validates dates before filtering', async () => {
   const { bofaAdapter } = load();
   const fetchCard = response => bofaAdapter.fetchDownload({
-    parseHtml, request: async spec => spec.allowSameOriginRedirect ? new Response(html) : response,
+    parseHtml, request: async spec => isDetails(spec) ? new Response(html) : response,
   }, card, from, '2026-01-02');
   for (const response of [
     new Response(fixture('card')), cardResponse(fixture('card'), 'January2026_0005.csv'),
@@ -186,6 +189,18 @@ test('rejects card responses from another account or month and validates dates b
   ]) await assert.rejects(fetchCard(response), /unexpected account or period/);
   await assert.rejects(fetchCard(cardResponse(`${fixture('card')}01/07/2026,000000000000004,Imaginary wrong period,,1`)),
     /posting outside its statement period/);
+});
+
+test('rejects a historical attachment for current activity or conflicting cross-period references', async () => {
+  const { bofaAdapter } = load();
+  const fetchCard = current => bofaAdapter.fetchDownload({ parseHtml, async request(spec) {
+    if (isDetails(spec)) return new Response(html);
+    if (new URL(spec.path, origin).searchParams.get('stx') === 'fake-close-jan') return cardResponse(fixture('card'));
+    return current;
+  } }, card, from, to);
+  await assert.rejects(fetchCard(cardResponse(cardHeader)), /unexpected account or period/);
+  const conflict = `${cardHeader}\n01/03/2026,000000000000002,Imaginary payment,,21.00`;
+  await assert.rejects(fetchCard(cardResponse(conflict, 'Current_0004.csv')), /disagree on a reference number/);
 });
 
 test('rejects invalid response bytes, payloads, family and dates, and recognizes a clean empty export', async () => {
@@ -203,6 +218,6 @@ test('rejects invalid response bytes, payloads, family and dates, and recognizes
   await assert.rejects(bofaAdapter.fetchDownload({ request: async () => new Response('<html>Imaginary login</html>') }, deposit, from, to),
     /did not return valid JSON/);
   await assert.rejects(bofaAdapter.fetchDownload({ parseHtml, request: async spec =>
-    spec.allowSameOriginRedirect ? new Response(html) : cardResponse('<html>Imaginary login</html>') }, card, from, to),
+    isDetails(spec) ? new Response(html) : cardResponse('<html>Imaginary login</html>') }, card, from, to),
   /Unrecognized BofA CSV headers/);
 });

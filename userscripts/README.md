@@ -61,10 +61,11 @@ sample covers the initial request only.
 For a card, the script reads the closing dates from the bank's statement picker,
 requests each overlapping statement and current activity when applicable, and
 takes the rows posted within the selected dates. It checks the account suffix
-in each download header and the closing month for historical statements. It can
-cover dates after the oldest closing date shown. Use the bank's own statement exports for earlier
-dates. The panel saves no file and leaves the prior date in place if it cannot
-cover the range. [BofA formats and reconciliation](../README.md#bank-of-america)
+and closing month in historical download headers. A current-activity filename
+must identify itself as `Current` or `Current Transactions`. Identical postings
+repeated across two periods are included once. Use the bank's own exports for
+dates through the oldest closing date or when the script cannot verify a response.
+The panel keeps the prior date in those cases. [BofA formats and reconciliation](../README.md#bank-of-america)
 
 Account and statement tokens stay in memory. Requests use the signed-in
 session on the same BofA origin. The script stores only confirmed end dates

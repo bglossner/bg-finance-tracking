@@ -25,7 +25,9 @@ export const readBofaStatement: StatementReader<ImportRow> = (contents, _extensi
     if (!latest || latest < postedDate) latest = postedDate;
     return { postedDate, amountMinor, payee, imported_id: importedId([postedDate, amountMinor, payee]) };
   });
-  const { ending } = statement;
+  const { ending, opening } = statement;
   const asOf = ending?.asOf ?? latest;
-  return { rows, balance: ending && asOf ? { amountMinor: ending.amountMinor, asOf } : runningStatementBalance(balances) };
+  const balance = ending && asOf ? { amountMinor: ending.amountMinor, asOf } :
+    runningStatementBalance(balances, opening?.amountMinor);
+  return { rows, balance };
 };

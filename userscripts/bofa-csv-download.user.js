@@ -148,7 +148,7 @@
       const amountMinor = bofaCents(cells[width - 1]);
       const date = (start ?? end)?.[1];
       const asOf = date ? bofaIsoDate(date) : undefined;
-      if (start) opening = amountMinor;
+      if (start) opening = { amountMinor, asOf };
       if (end) ending = { amountMinor, asOf };
       if (key === 'total credits') credits = amountMinor;
       if (key === 'total debits') debits = amountMinor;
@@ -157,20 +157,26 @@
   }
 
   function confirmBofaSummary(summary, rows, openingRow) {
-    if (!summary) return;
-    const { opening, ending, credits, debits } = summary;
+    const { opening, ending, credits, debits } = summary ?? {};
+    const start = opening ?? openingRow;
+    const asOf = opening?.asOf ?? openingRow?.asOf;
+    if (asOf && ((ending?.asOf && asOf > ending.asOf) || rows.some(row => row.postedDate < asOf)))
+      throw new InvalidCsv('BofA CSV has activity or a closing balance before its opening balance date.');
+    if (!summary) return start;
     let actualCredits = 0n;
     let actualDebits = 0n;
     for (const { amountMinor } of rows) {
       if (amountMinor > 0) actualCredits += BigInt(amountMinor);
       else actualDebits += BigInt(amountMinor);
     }
-    const start = opening ?? openingRow;
-    if ((opening !== undefined && openingRow !== undefined && opening !== openingRow) ||
+    if ((opening && openingRow && (opening.amountMinor !== openingRow.amountMinor ||
+          (opening.asOf && openingRow.asOf && opening.asOf !== openingRow.asOf))) ||
         (credits !== undefined && BigInt(credits) !== actualCredits) ||
         (debits !== undefined && BigInt(debits) !== actualDebits) ||
-        (start !== undefined && ending && BigInt(start) + actualCredits + actualDebits !== BigInt(ending.amountMinor)))
+        (ending && !start && (credits === undefined || debits === undefined)) ||
+        (start && ending && BigInt(start.amountMinor) + actualCredits + actualDebits !== BigInt(ending.amountMinor)))
       throw new InvalidCsv('BofA CSV summary does not match its transaction rows.');
+    return start;
   }
 
   function readBofaCsv(text, expectedFamily) {
@@ -201,8 +207,8 @@
         const opening = !amount.trim() && bofaOpening.exec(payee);
         if (opening) {
           if (openingRow !== undefined || rows.length) throw new InvalidCsv('BofA CSV has an unexpected opening balance row.');
-          if (opening[1]) bofaIsoDate(opening[1]);
-          openingRow = bofaCents(runningBalance);
+          const asOf = opening[1] ? bofaIsoDate(opening[1]) : postedDate;
+          openingRow = { amountMinor: bofaCents(runningBalance), asOf };
           continue;
         }
         const amountMinor = bofaCents(amount);
@@ -218,8 +224,8 @@
         rows.push({ postedDate, payee, reference, amountMinor: bofaCents(cells[4]), cells });
       }
     }
-    confirmBofaSummary(summary, rows, openingRow);
-    return { family, rows, ending };
+    const opening = confirmBofaSummary(summary, rows, openingRow);
+    return { family, rows, opening, ending };
   }
 
   function validDate(date) {
@@ -944,7 +950,7 @@
     const filename = match?.[1] ?? match?.[2];
     const mask = filename && /^([A-Za-z\d _-]+)_(\d{4})\.csv$/i.exec(filename);
     if (!mask || mask[2] !== last4) return false;
-    if (!end) return true;
+    if (!end) return /^current(?:[ _-]*transactions)?$/i.test(mask[1]);
     const month = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" })
       .format(new Date(`${end}T00:00:00Z`));
     return mask[1].replaceAll(" ", "").toLowerCase() === `${month}${end.slice(0, 4)}`.toLowerCase();
@@ -1067,11 +1073,11 @@
         source: "overview", target: "acctDetails", request_locale: "en-us", adx: account.id,
       });
       const details = await requestOk(ctx, {
-        path: `${detailsPath}?${query}`, method: "GET", headers: { Accept: "text/html" }, allowSameOriginRedirect: true,
+        path: `${detailsPath}?${query}`, method: "GET", headers: { Accept: "text/html" },
       });
       const periods = statementPeriods(readStatementPeriods(ctx.parseHtml(await details.text())), from, to);
       if (periods === null) return null;
-      const rows = [];
+      const byReference = new Map();
       for (const { id, start, end } of periods) {
         const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, id));
         if (!matchesCardFile(response, account.last4, end)) throw new Error("BofA card export has an unexpected account or period.");
@@ -1079,9 +1085,14 @@
         for (const row of readBofaCsv(text, "card").rows) {
           if (row.postedDate < start || (end && row.postedDate > end))
             throw new Error("BofA card export has a posting outside its statement period.");
-          if (row.postedDate >= from && row.postedDate <= to) rows.push(row.cells);
+          const seen = byReference.get(row.reference);
+          if (seen && (seen.postedDate !== row.postedDate || seen.payee !== row.payee || seen.amountMinor !== row.amountMinor))
+            throw new Error("BofA card exports disagree on a reference number.");
+          if (!seen) byReference.set(row.reference, row);
         }
       }
+      const rows = [...byReference.values()].filter(({ postedDate }) => postedDate >= from && postedDate <= to)
+        .map(row => row.cells);
       return csvResponse(bofaCardColumns, rows);
     },
     async decodeResponse(blob) {

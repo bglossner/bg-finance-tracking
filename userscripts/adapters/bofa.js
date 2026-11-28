@@ -88,7 +88,7 @@
     const filename = match?.[1] ?? match?.[2];
     const mask = filename && /^([A-Za-z\d _-]+)_(\d{4})\.csv$/i.exec(filename);
     if (!mask || mask[2] !== last4) return false;
-    if (!end) return true;
+    if (!end) return /^current(?:[ _-]*transactions)?$/i.test(mask[1]);
     const month = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" })
       .format(new Date(`${end}T00:00:00Z`));
     return mask[1].replaceAll(" ", "").toLowerCase() === `${month}${end.slice(0, 4)}`.toLowerCase();
@@ -211,11 +211,11 @@
         source: "overview", target: "acctDetails", request_locale: "en-us", adx: account.id,
       });
       const details = await requestOk(ctx, {
-        path: `${detailsPath}?${query}`, method: "GET", headers: { Accept: "text/html" }, allowSameOriginRedirect: true,
+        path: `${detailsPath}?${query}`, method: "GET", headers: { Accept: "text/html" },
       });
       const periods = statementPeriods(readStatementPeriods(ctx.parseHtml(await details.text())), from, to);
       if (periods === null) return null;
-      const rows = [];
+      const byReference = new Map();
       for (const { id, start, end } of periods) {
         const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, id));
         if (!matchesCardFile(response, account.last4, end)) throw new Error("BofA card export has an unexpected account or period.");
@@ -223,9 +223,14 @@
         for (const row of readBofaCsv(text, "card").rows) {
           if (row.postedDate < start || (end && row.postedDate > end))
             throw new Error("BofA card export has a posting outside its statement period.");
-          if (row.postedDate >= from && row.postedDate <= to) rows.push(row.cells);
+          const seen = byReference.get(row.reference);
+          if (seen && (seen.postedDate !== row.postedDate || seen.payee !== row.payee || seen.amountMinor !== row.amountMinor))
+            throw new Error("BofA card exports disagree on a reference number.");
+          if (!seen) byReference.set(row.reference, row);
         }
       }
+      const rows = [...byReference.values()].filter(({ postedDate }) => postedDate >= from && postedDate <= to)
+        .map(row => row.cells);
       return csvResponse(bofaCardColumns, rows);
     },
     async decodeResponse(blob) {

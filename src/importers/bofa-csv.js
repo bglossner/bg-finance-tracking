@@ -1,0 +1,116 @@
+// This module is shared by the importer and the BofA userscript.
+import { InvalidCsv, parseCsv } from './csv.js';
+import { toCents } from './money.js';
+
+export const bofaDepositColumns = ['date', 'description', 'amount', 'running bal.'];
+export const bofaCardColumns = ['posted date', 'reference number', 'payee', 'address', 'amount'];
+
+const bofaOpening = /^beginning balance(?: as of (.+))?$/i;
+const bofaEnding = /^ending balance(?: as of (.+))?$/i;
+
+export function bofaIsoDate(value) {
+  const match = /^(\d{1,2})\/(\d{1,2})\/([1-9]\d{3})$/.exec(value.trim());
+  if (!match) throw new InvalidCsv('BofA CSV has an invalid date.');
+  const [, month, day, year] = match;
+  const iso = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+  const date = new Date(`${iso}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== iso)
+    throw new InvalidCsv('BofA CSV has an invalid date.');
+  return iso;
+}
+
+export function bofaCents(value) {
+  const text = value.trim();
+  const parentheses = /^\(([^()]*)\)$/.exec(text);
+  const number = parentheses ? `-${parentheses[1]}` : text;
+  if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(number))
+    throw new InvalidCsv('BofA CSV has an invalid amount.');
+  try {
+    return toCents(number.replaceAll(',', ''));
+  } catch {
+    throw new InvalidCsv('BofA CSV has an amount outside the supported range.');
+  }
+}
+
+function bofaColumnOrder(header, columns) {
+  if (header?.length !== columns.length) return;
+  const keys = header.map(key => key.trim().toLowerCase());
+  const indexes = columns.map(column => keys.indexOf(column));
+  if (!indexes.includes(-1)) return indexes;
+}
+
+function bofaSummaryWidth(header) {
+  const keys = header?.map(key => key.trim().toLowerCase());
+  if (keys?.length === 3 && keys[0] === 'description' && keys[1] === '' && keys[2] === 'summary amt.') return 3;
+  if (keys?.length === 2 && keys[0] === 'description' && keys[1] === 'summary amt.') return 2;
+  return 0;
+}
+
+function bofaSummary(rows, width) {
+  const seen = new Set();
+  let ending;
+  for (const cells of rows) {
+    if (cells.length !== width || (width === 3 && cells[1].trim()))
+      throw new InvalidCsv('BofA CSV has an invalid summary row.');
+    const label = cells[0].trim();
+    const start = bofaOpening.exec(label);
+    const end = bofaEnding.exec(label);
+    const key = start ? 'beginning balance' : end ? 'ending balance' : label.toLowerCase();
+    if ((!start && !end && key !== 'total credits' && key !== 'total debits') || seen.has(key))
+      throw new InvalidCsv('BofA CSV has an unrecognized or repeated summary row.');
+    seen.add(key);
+    const amountMinor = bofaCents(cells[width - 1]);
+    const date = (start ?? end)?.[1];
+    const asOf = date ? bofaIsoDate(date) : undefined;
+    if (end) ending = { amountMinor, asOf };
+  }
+  return ending;
+}
+
+export function readBofaCsv(text, expectedFamily) {
+  const records = parseCsv(text);
+  const width = bofaSummaryWidth(records[0]);
+  const headerIndex = width ? records.findIndex(row => bofaColumnOrder(row, bofaDepositColumns)) : 0;
+  const header = records[headerIndex];
+  const depositOrder = bofaColumnOrder(header, bofaDepositColumns);
+  const cardOrder = width ? undefined : bofaColumnOrder(header, bofaCardColumns);
+  const order = depositOrder ?? cardOrder;
+  if (!order) throw new InvalidCsv('Unrecognized BofA CSV headers.');
+  const family = depositOrder ? 'deposit' : 'card';
+  if (expectedFamily !== undefined && family !== expectedFamily)
+    throw new InvalidCsv('BofA CSV layout conflicts with the configured account family.');
+  const ending = width ? bofaSummary(records.slice(1, headerIndex), width) : undefined;
+  const rows = [];
+  const references = new Set();
+  let openingSeen = false;
+  for (const record of records.slice(headerIndex + 1)) {
+    if (record.length !== order.length) throw new InvalidCsv('A BofA CSV row has the wrong number of columns.');
+    const cells = order.map(index => record[index]);
+    const postedDate = bofaIsoDate(cells[0]);
+    const payee = cells[family === 'deposit' ? 1 : 2].trim().replace(/\r\n?/g, '\n');
+    if (!payee) throw new InvalidCsv('BofA CSV has a missing description or payee.');
+    if (family === 'deposit') {
+      const [, , amount, runningBalance] = cells;
+      const opening = !amount.trim() && bofaOpening.exec(payee);
+      if (opening) {
+        if (openingSeen || rows.length) throw new InvalidCsv('BofA CSV has an unexpected opening balance row.');
+        if (opening[1]) bofaIsoDate(opening[1]);
+        bofaCents(runningBalance);
+        openingSeen = true;
+        continue;
+      }
+      const amountMinor = bofaCents(amount);
+      const balanceMinor = runningBalance.trim() ? bofaCents(runningBalance) : undefined;
+      if (ending?.asOf && postedDate > ending.asOf)
+        throw new InvalidCsv('BofA CSV has a transaction after the ending balance date.');
+      rows.push({ postedDate, payee, amountMinor, balanceMinor, cells });
+    } else {
+      const reference = cells[1].trim();
+      if (!/^\d+$/.test(reference) || /^0+$/.test(reference) || references.has(reference))
+        throw new InvalidCsv('BofA CSV has a missing, invalid or duplicate reference number.');
+      references.add(reference);
+      rows.push({ postedDate, payee, reference, amountMinor: bofaCents(cells[4]), cells });
+    }
+  }
+  return { family, rows, ending };
+}

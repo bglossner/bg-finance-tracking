@@ -8,6 +8,7 @@ export interface NormalizedTransaction {
 }
 
 export type StatementExtension = '.csv' | '.qfx' | '.ofx';
+export type AccountFamily = 'deposit' | 'card';
 
 export interface StatementBalance {
   /** Signed balance in minor units through this calendar date, inclusively. */
@@ -22,7 +23,7 @@ export interface ParsedStatement<Row extends NormalizedTransaction> {
 }
 
 export type StatementReader<Row extends NormalizedTransaction> = (
-  contents: Buffer, extension: StatementExtension,
+  contents: Buffer, extension: StatementExtension, family?: AccountFamily,
 ) => ParsedStatement<Row> | Promise<ParsedStatement<Row>>;
 
 export class InvalidStatement extends Error {}

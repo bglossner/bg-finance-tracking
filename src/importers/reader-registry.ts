@@ -2,14 +2,16 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, extname, matchesGlob } from 'node:path';
 import type { ImportRow } from '../actual.js';
+import { readBofaStatement } from './bofa.js';
 import { ofxAccountSuffix, readChaseStatement } from './chase.js';
 import { readSoFiStatement } from './sofi.js';
-import type { ParsedStatement, StatementExtension, StatementReader } from './source-adapter.js';
+import type { AccountFamily, ParsedStatement, StatementExtension, StatementReader } from './source-adapter.js';
 
 type Formats = Partial<Record<StatementExtension, StatementReader<ImportRow>>>;
 const readers = {
   chase: { '.csv': readChaseStatement, '.qfx': readChaseStatement, '.ofx': readChaseStatement },
   sofi: { '.csv': readSoFiStatement },
+  bofa: { '.csv': readBofaStatement },
 } satisfies Record<string, Formats>;
 
 type Bank = keyof typeof readers;
@@ -18,6 +20,7 @@ interface AccountRoute {
   last4: string;
   filename: string;
   bank: Bank;
+  family?: AccountFamily;
 }
 
 export type Routes = ReadonlyMap<string, AccountRoute>;
@@ -40,11 +43,13 @@ export function parseAccounts(contents: string): Routes {
           typeof last4 !== 'string' || !/^\d{4}$/.test(last4) ||
           typeof filename !== 'string' || !filename.trim() || /[/\\]/.test(filename) ||
           typeof bank !== 'string' || !Object.hasOwn(readers, bank)) throw new Error();
-      routes.set(alias, { actualAccount, last4, filename, bank: bank as Bank });
+      const family = bank === 'bofa' ? value.family : undefined;
+      if (family !== undefined && family !== 'deposit' && family !== 'card') throw new Error();
+      routes.set(alias, { actualAccount, last4, filename, bank: bank as Bank, ...(family && { family }) });
     }
     return routes;
   } catch {
-    throw new Error('Invalid accounts configuration. Expected aliases with actualAccount, last4, filename and an optional supported bank.');
+    throw new Error('Invalid accounts configuration. Expected aliases with actualAccount, last4, filename, an optional supported bank and an optional BofA family (deposit or card).');
   }
 }
 
@@ -85,10 +90,10 @@ export function matchStatement(
   return matchedAlias;
 }
 
-export async function readStatement(contents: Buffer, extension: StatementExtension, bank: Bank) {
+export async function readStatement(contents: Buffer, extension: StatementExtension, bank: Bank, family?: AccountFamily) {
   const reader = readerFor(bank, extension);
   if (!reader) throw new Error('Unsupported file extension for the selected account bank.');
-  return reader(contents, extension);
+  return reader(contents, extension, family);
 }
 
 export function statementHash(contents: Buffer): string {
@@ -101,6 +106,6 @@ export async function readStatementFile(path: string, { routes, alias }: { route
   const contents = await readFile(path).catch(() => { throw new Error('Cannot read statement file.'); });
   const matched = matchStatement(routes, path, contents, extension, alias);
   const route = routes.get(matched)!;
-  const statement = await readStatement(contents, extension, route.bank);
+  const statement = await readStatement(contents, extension, route.bank, route.family);
   return { ...statement, account: route.actualAccount, alias: matched, extension, hash: statementHash(contents) };
 }

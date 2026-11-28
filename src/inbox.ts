@@ -209,9 +209,9 @@ async function prepare(candidate: Candidate, options: Options, blocked: Set<stri
     // Matcher messages are fixed strings and contain no statement values.
     return error instanceof Error ? error.message : 'Statement could not be routed.';
   }
-  const { bank } = options.routes.get(alias)!;
+  const { bank, family } = options.routes.get(alias)!;
   try {
-    const parsed = await (options.readStatement ?? readStatement)(contents, extension, bank);
+    const parsed = await (options.readStatement ?? readStatement)(contents, extension, bank, family);
     return { ...candidate, ...parsed, alias, extension, ...dates(parsed.rows), hash: statementHash(contents) };
   } catch (error) {
     if (error instanceof InvalidStatement) return bank === 'chase' ? 'Invalid Chase statement.' : error.message;

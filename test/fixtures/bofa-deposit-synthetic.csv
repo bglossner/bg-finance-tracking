@@ -1,0 +1,12 @@
+Description,,Summary Amt.
+Beginning balance as of 01/01/2026,,"1,000.00"
+Total credits,,"1,234.56"
+Total debits,,(15.12)
+Ending balance as of 01/05/2026,,"2,219.44"
+
+Date,Description,Amount,Running Bal.
+01/01/2026,Beginning balance as of 01/01/2026,,"1,000.00"
+01/02/2026,"Imaginary wages, ""Orbit""","1,234.56","2,234.56"
+01/03/2026,Imaginary bus,(2.50),"2,232.06"
+01/03/2026,Imaginary bus,-2.50,"2,229.56"
+01/04/2026,Imaginary market,-10.12,"2,219.44"

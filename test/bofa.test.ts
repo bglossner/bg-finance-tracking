@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { importIntoActual, readStatementImportConfig } from '../src/actual.js';
+import { matchStatement, parseAccounts, readStatement, readStatementFile } from '../src/importers/reader-registry.js';
+import type { AccountFamily } from '../src/importers/source-adapter.js';
+
+const depositHeader = 'Date,Description,Amount,Running Bal.';
+const cardHeader = 'Posted Date,Reference Number,Payee,Address,Amount';
+const parse = (text: string | Buffer, family?: AccountFamily) => readStatement(Buffer.from(text), '.csv', 'bofa', family);
+const fixture = (family: AccountFamily, overlap = false) => join('test/fixtures', `bofa-${family}-synthetic${overlap ? '-overlap' : ''}.csv`);
+const routes = parseAccounts(JSON.stringify({
+  deposit: { bank: 'bofa', family: 'deposit', actualAccount: 'Imaginary Deposit', last4: '0003', filename: 'BofA0003_Activity*.csv' },
+  card: { bank: 'bofa', family: 'card', actualAccount: 'Imaginary Card', last4: '0004', filename: 'BofA0004_Activity*.csv' },
+}));
+
+test('routes by name or alias and checks the optional family against the CSV layout', async () => {
+  const deposit = await readFile(fixture('deposit'));
+  assert.equal(matchStatement(routes, 'BofA0003_Activity_fake.csv', deposit, '.csv'), 'deposit');
+  assert.equal(matchStatement(routes, 'renamed.csv', deposit, '.csv', 'deposit'), 'deposit');
+  assert.equal((await readStatementFile(fixture('deposit'), { routes, alias: 'deposit' })).account, 'Imaginary Deposit');
+  await assert.rejects(readStatementFile(fixture('deposit'), { routes, alias: 'card' }), /conflicts with the configured account family/);
+  await assert.rejects(readStatementFile(fixture('card'), { routes, alias: 'deposit' }), /conflicts with the configured account family/);
+  assert.throws(() => parseAccounts(JSON.stringify({ example: { ...routes.get('deposit'), family: 'unknown' } })), /Invalid accounts configuration/);
+});
+
+test('reads a deposit summary and opening row, BOM, CRLF, quotes, grouped cents and repeated postings', async () => {
+  const raw = await readFile(fixture('deposit'), 'utf8');
+  const { rows, balance } = await parse(`\uFEFF${raw.replaceAll('\n', '\r\n')}`, 'deposit');
+  assert.deepEqual(balance, { amountMinor: 221944, asOf: '2026-01-05' });
+  assert.deepEqual(rows.map(({ postedDate, payee, amountMinor }) => [postedDate, payee, amountMinor]), [
+    ['2026-01-02', 'Imaginary wages, "Orbit"', 123456],
+    ['2026-01-03', 'Imaginary bus', -250],
+    ['2026-01-03', 'Imaginary bus', -250],
+    ['2026-01-04', 'Imaginary market', -1012],
+  ]);
+  assert.match(rows[1].imported_id, /^bofa:deposit:[0-9a-f]{64}:1$/);
+  assert.equal(rows[2].imported_id, rows[1].imported_id.replace(/:1$/, ':2'));
+  const later = await parse(await readFile(fixture('deposit', true)));
+  assert.deepEqual(later.rows.slice(0, 3), rows.slice(1));
+});
+
+test('uses the last posting date for an undated summary and a unique closing running balance without a summary', async () => {
+  const raw = await readFile(fixture('deposit'), 'utf8');
+  const undated = raw.replace('Ending balance as of 01/05/2026', 'Ending balance');
+  const expected = { amountMinor: 221944, asOf: '2026-01-04' };
+  assert.deepEqual((await parse(undated)).balance, expected);
+  assert.deepEqual((await parse(raw.slice(raw.indexOf(depositHeader)))).balance, expected);
+  const descending = [
+    depositHeader, '01/04/2026,Imaginary item,-1.00,20.00', '01/04/2026,Imaginary return,2.00,21.00',
+  ].join('\n');
+  assert.deepEqual((await parse(descending)).balance, { amountMinor: 2000, asOf: '2026-01-04' });
+  const ambiguous = `${depositHeader}\n01/04/2026,Imaginary one,-1,30\n01/04/2026,Imaginary two,1,31`;
+  assert.equal((await parse(ambiguous)).balance, undefined);
+});
+
+test('preserves card signs and opaque reference digits, with no statement balance', async () => {
+  const raw = await readFile(fixture('card'), 'utf8');
+  const { rows, balance } = await parse(raw);
+  assert.equal(balance, undefined);
+  assert.deepEqual(rows, [
+    { postedDate: '2026-01-02', payee: 'Imaginary Moon, "Supply"', amountMinor: -204000, imported_id: 'bofa:card:000000000000001' },
+    { postedDate: '2026-01-03', payee: 'Imaginary payment', amountMinor: 2000, imported_id: 'bofa:card:000000000000002' },
+  ]);
+});
+
+test('rejects malformed statements and unusable reference numbers with fixed messages', async () => {
+  const card = await readFile(fixture('card'), 'utf8');
+  for (const bad of ['', '   ', '123e2', '=123', '000', ' 000000000000001 ']) {
+    await assert.rejects(parse(card.replace('000000000000002', bad)), /missing, invalid or duplicate reference number/);
+  }
+  const deposit = await readFile(fixture('deposit'), 'utf8');
+  for (const body of [
+    'Date,Amount\n01/01/2026,24', deposit.replace('Ending balance as of', 'Unknown figure as of'),
+    deposit.replace('Ending balance as of 01/05/2026', 'Ending balance as of 01/03/2026'),
+    deposit.replace('Total credits', 'Total debits'), deposit.replace('"1,234.56"', '"1,23.45"'),
+    `${depositHeader}\n01/01/2026,Imaginary item,-(1.00),1`, `${depositHeader}\n02/30/2026,Imaginary item,1,1`,
+    `${depositHeader}\n01/01/2026,Imaginary item,1.001,1`, `${depositHeader}\n01/01/2026,Imaginary item,90071992547409.92,1`,
+    `${cardHeader}\n01/01/2026,000000000000001,"unclosed,,1`, `${cardHeader}\n01/01/2026,000000000000001,Imaginary,1`,
+  ]) await assert.rejects(parse(body), /BofA CSV|CSV has an unclosed/);
+  await assert.rejects(parse(Buffer.concat([Buffer.from(card), Buffer.of(0xff)])), /not valid UTF-8/);
+});
+
+test('Actual reconciles BofA deposits and deduplicates both layouts across replays and overlaps', {
+  skip: process.env.BGFIN_CONTAINER_TESTS !== '1' && 'Requires the Docker job image',
+}, async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'bgfin-bofa-test-'));
+  const api = await import('@actual-app/api');
+  const client = await api.init({ dataDir, verbose: false });
+  try {
+    await client.send('create-budget', { budgetName: 'Imaginary BofA Reconciliation', avoidUpload: true });
+    const offline = { ...api, init: async () => client, downloadBudget: async () => {}, sync: async () => {}, shutdown: async () => {} };
+    for (const family of ['deposit', 'card'] as const) {
+      const first = await readStatementFile(fixture(family), { routes, alias: family });
+      const later = await readStatementFile(fixture(family, true), { routes, alias: family });
+      const id = await api.createAccount({ name: first.account, offbudget: false, closed: false });
+      const config = readStatementImportConfig({
+        ACTUAL_SERVER_URL: 'http://actual-server:5006', ACTUAL_SERVER_PASSWORD: 'fake',
+        ACTUAL_CACHE_DIR: '/actual-cache', ACTUAL_BUDGET_SYNC_ID: 'fake-budget',
+      }, id);
+      const importFile = (statement: typeof first, open = false) => importIntoActual(offline, config, statement.rows, {
+        balance: statement.balance, cutoff: '2026-01-02', setStartingBalance: open && Boolean(statement.balance), skipTransactions: false,
+      });
+      const initial = await importFile(first, true);
+      assert.equal(initial.added, family === 'deposit' ? 4 : 2);
+      assert.deepEqual(initial.balanceCheck, family === 'deposit' ? { date: '2026-01-05', difference: 0n } : undefined);
+      assert.equal((await importFile(first)).added, 0);
+      const overlap = await importFile(later);
+      assert.equal(overlap.added, 1);
+      assert.deepEqual(overlap.balanceCheck, family === 'deposit' ? { date: '2026-01-07', difference: 0n } : undefined);
+      assert.equal((await importFile(later)).added, 0);
+      const saved = await api.getTransactions(id, '', '');
+      assert.equal(saved.filter(row => row.imported_id?.startsWith(`bofa:${family}:`)).length, family === 'deposit' ? 5 : 3);
+    }
+  } finally {
+    await api.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,7 @@
 export class InvalidCsv extends Error {}
 
 /** @param {string} text @returns {string[][]} */
-function parseCsv(text) {
+export function parseCsv(text) {
   const source = text.replace(/^\uFEFF/, '');
   const rows = [];
   let row = [];

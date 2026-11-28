@@ -1,0 +1,12 @@
+Description,,Summary Amt.
+Beginning balance as of 01/02/2026,,"2,234.56"
+Total credits,,1.00
+Total debits,,-15.12
+Ending balance as of 01/07/2026,,"2,220.44"
+
+Date,Description,Amount,Running Bal.
+01/02/2026,Beginning balance as of 01/02/2026,,"2,234.56"
+01/03/2026,Imaginary bus,-2.50,"2,232.06"
+01/03/2026,Imaginary bus,-2.50,"2,229.56"
+01/04/2026,Imaginary market,-10.12,"2,219.44"
+01/06/2026,Imaginary refund,1.00,"2,220.44"

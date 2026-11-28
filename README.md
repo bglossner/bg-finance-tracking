@@ -142,14 +142,17 @@ target account, and `last4` and the glob suffix to the bank account's last four
 digits. The optional `family` (`deposit` or `card`) checks the CSV layout.
 The CSV has no account identifier. Use the generated
 `BofA<last4>_Activity_<from>_<to>.csv` name or drop the file into `inbox/<alias>/`.
-Use the alias folder if multiple accounts share a suffix.
+Use the alias folder if multiple accounts share a suffix. If two BofA accounts
+share both the family and suffix, use the bank's own downloads to distinguish them.
 
 Deposit CSV has `Date,Description,Amount,Running Bal.` and may include a balance
 summary and opening-balance row. The importer skips the opening row as a
-transaction. Reconciliation uses `Ending balance as of …` and its date. For
+transaction and checks the summary totals against the postings. Reconciliation
+uses `Ending balance as of …` and its date. For
 an undated ending balance it uses the latest posting date. Without an ending
 balance it uses the latest day's running balance when the order can establish a
 unique close. Deposit credits are positive and debits are negative.
+An empty export without a balance leaves the first import checkpoint unset.
 
 Card CSV has `Posted Date,Reference Number,Payee,Address,Amount`. The scrubbed
 sample has both signs, with more negatives than positives. The importer keeps

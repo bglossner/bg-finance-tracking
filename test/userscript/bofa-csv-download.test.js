@@ -13,6 +13,8 @@ const card = { family: 'card', id: 'fake-card-token', last4: '0004' };
 const from = '2026-01-02';
 const to = '2026-01-06';
 const cardHeader = 'Posted Date,Reference Number,Payee,Address,Amount';
+const cardResponse = (body, filename = 'January2026_0004.csv') =>
+  new Response(body, { headers: { 'Content-Disposition': `attachment;filename="${filename}"` } });
 
 function load(globals = {}) {
   const module = { exports: {} };
@@ -40,7 +42,7 @@ function completed(date, payee, amount, balance) {
   };
 }
 
-function activity(transactions, { next, day = '1', adx = deposit.id } = {}) {
+function activity(transactions, { next = null, day = '1', adx = deposit.id } = {}) {
   return {
     pagingRules: { pagingNextPageItemToken: next },
     payload: { depositActivity: {
@@ -53,12 +55,15 @@ function activity(transactions, { next, day = '1', adx = deposit.id } = {}) {
 
 test('mounts only on the signed-in BofA overview with no privileged userscript access', () => {
   const { bofaAdapter } = load();
-  assert.deepEqual(generated.match(/^\/\/ @match\s+(.+)$/gm), [`// @match        ${origin}/accounts-home/`]);
+  assert.deepEqual(generated.match(/^\/\/ @match\s+(.+)$/gm), [
+    `// @match        ${origin}/accounts-home/`, `// @match        ${origin}/accounts-home/?*`,
+  ]);
   assert.match(generated, /^\/\/ @grant\s+none$/m);
   assert.match(generated, /^\/\/ @noframes$/m);
   assert.doesNotMatch(generated, /^\/\/ @connect\b/m);
   assert.deepEqual(Array.from(bofaAdapter.origins), [origin]);
   assert.equal(bofaAdapter.isReadyPage(new URL(`${origin}/accounts-home/`)), true);
+  assert.equal(bofaAdapter.isReadyPage(new URL(`${origin}/accounts-home/?request_locale=en-us`)), true);
   assert.equal(bofaAdapter.isReadyPage(new URL(`${origin}/accounts-home/other`)), false);
   assert.equal(bofaAdapter.isReadyPage(new URL(`${origin}/myaccounts/details/card/account-details.go`)), false);
 });
@@ -84,6 +89,9 @@ test('looks up deposit and card accounts and shows only masked family labels', a
     { ...card, label: 'Credit card …0004', key: keyFor(card.id) },
   ]);
   assert.throws(() => readAccounts({ error: 'Imaginary session' }), /unfamiliar shape/);
+  productCategories[0].accounts.push({ name: 'Imaginary other deposit 0003', adx: 'fake-second-deposit' });
+  assert.throws(() => readAccounts(payload), /same masked label/);
+  productCategories[0].accounts.pop();
   productCategories[1].accounts.push({ name: 'Imaginary conflict 0006', adx: deposit.id });
   assert.throws(() => readAccounts(payload), /conflicting account details/);
 });
@@ -96,7 +104,7 @@ test('formats only completed deposit postings from the observed activity request
     completed('01/03/2026', 'Imaginary moon, "supply"\nannex', -2.50, 5.00),
     completed('01/02/2026', 'Imaginary cash', '1,000.50', '7.50'),
     completed('01/01/2026', 'Imaginary earlier posting', 1, 2),
-  ], { next: 'fake-continuation' });
+  ]);
   const response = await bofaAdapter.fetchDownload({ async request(spec) {
     assert.equal(spec.path, '/ogateway/addapi/v1/activity');
     assert.equal(spec.method, 'POST');
@@ -113,16 +121,18 @@ test('formats only completed deposit postings from the observed activity request
   assert.deepEqual({ ...bofaAdapter.validateResponse(csv, deposit, from, to) }, { ok: true });
 });
 
-test('refuses uncovered, unordered and conflicting deposit activity', async () => {
+test('refuses uncovered, paginated and conflicting deposit activity', async () => {
   const { bofaAdapter } = load();
   const recent = completed('01/03/2026', 'Imaginary recent', 2, 3);
   const older = completed('01/01/2026', 'Imaginary older', 2, 3);
   const fetchActivity = payload => bofaAdapter.fetchDownload({ request: async () => Response.json(payload) }, deposit, from, to);
   assert.equal(await fetchActivity(activity([recent], { day: '3' })), null);
   assert.equal(await fetchActivity(activity([recent], { next: 'fake-page' })), null);
-  assert.equal(await fetchActivity(activity([older, recent], { next: 'fake-page' })), null);
+  assert.equal(await fetchActivity(activity([recent, older], { next: 'fake-page' })), null);
+  await assert.rejects(fetchActivity({ ...activity([recent]), pagingRules: { unknownToken: 'fake-page' } }), /unfamiliar paging state/);
   await assert.rejects(fetchActivity(activity([], { adx: 'fake-unrelated' })), /unfamiliar shape or account/);
-  await assert.rejects(fetchActivity(activity([{ ...recent, accountIdentifier: { adxid: 'fake-other' } }])), /different account/);
+  await assert.rejects(fetchActivity(activity([{ ...recent, accountIdentifier: { adxid: 'fake-other' } }])), /account could not be verified/);
+  await assert.rejects(fetchActivity(activity([{ ...recent, accountIdentifier: undefined }])), /account could not be verified/);
   await assert.rejects(fetchActivity(activity([{}])), /status is missing/);
   const response = await fetchActivity(activity([{ status: { value: 'Processing' } }]));
   assert.deepEqual({ ...bofaAdapter.validateResponse(await response.text(), deposit, from, to) }, { ok: false, reason: 'no-transactions' });
@@ -148,20 +158,34 @@ test('reads fresh card period IDs, combines adjacent statements and filters the 
     assert.equal(url.searchParams.has('from'), false);
     const id = url.searchParams.get('stx');
     requested.push(id);
-    return new Response(id === 'fake-close-jan' ? fixture('card') : `${cardHeader}\n` +
-      '01/03/2026,000000000000003,Imaginary later on close day,,1.23\n' +
-      '01/07/2026,000000000000004,Imaginary after range,,0.01');
+    if (id === 'fake-close-jan') return cardResponse(fixture('card'));
+    return cardResponse('Posted Date,Reference Number,Address,Payee,Amount\n' +
+      '01/03/2026,000000000000003,Imaginary address,Imaginary later on close day,1.23\n' +
+      '01/07/2026,000000000000004,,Imaginary after range,0.01', 'Current_0004.csv');
   } };
   const response = await bofaAdapter.fetchDownload(context, card, from, to);
   const csv = await response.text();
   assert.deepEqual(requested, ['fake-close-jan', 'fake-current']);
   assert.match(csv, /Imaginary Moon/);
-  assert.match(csv, /Imaginary later on close day/);
+  assert.match(csv, /"Imaginary later on close day","Imaginary address"/);
   assert.doesNotMatch(csv, /after range|fake-current|fake-card-token/);
   assert.deepEqual({ ...bofaAdapter.validateResponse(csv, card, from, to) }, { ok: true });
   assert.equal(bofaAdapter.filename(card, from, to), 'BofA0004_Activity_2026-01-02_2026-01-06.csv');
   assert.equal(await bofaAdapter.fetchDownload(context, card, '2025-11-03', to), null);
   assert.throws(() => bofaAdapter.buildDownloadRequest(card, from, to), /Invalid BofA/);
+});
+
+test('rejects card responses from another account or month and validates dates before filtering', async () => {
+  const { bofaAdapter } = load();
+  const fetchCard = response => bofaAdapter.fetchDownload({
+    parseHtml, request: async spec => spec.allowSameOriginRedirect ? new Response(html) : response,
+  }, card, from, '2026-01-02');
+  for (const response of [
+    new Response(fixture('card')), cardResponse(fixture('card'), 'January2026_0005.csv'),
+    cardResponse(fixture('card'), 'December2025_0004.csv'),
+  ]) await assert.rejects(fetchCard(response), /unexpected account or period/);
+  await assert.rejects(fetchCard(cardResponse(`${fixture('card')}01/07/2026,000000000000004,Imaginary wrong period,,1`)),
+    /posting outside its statement period/);
 });
 
 test('rejects invalid response bytes, payloads, family and dates, and recognizes a clean empty export', async () => {
@@ -179,6 +203,6 @@ test('rejects invalid response bytes, payloads, family and dates, and recognizes
   await assert.rejects(bofaAdapter.fetchDownload({ request: async () => new Response('<html>Imaginary login</html>') }, deposit, from, to),
     /did not return valid JSON/);
   await assert.rejects(bofaAdapter.fetchDownload({ parseHtml, request: async spec =>
-    new Response(spec.allowSameOriginRedirect ? html : '<html>Imaginary login</html>') }, card, from, to),
+    spec.allowSameOriginRedirect ? new Response(html) : cardResponse('<html>Imaginary login</html>') }, card, from, to),
   /Unrecognized BofA CSV headers/);
 });

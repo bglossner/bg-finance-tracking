@@ -267,15 +267,16 @@ async function importJob(
   options: ImportOptions, job: RoutedStatement, forced: boolean, previous: AccountState | undefined,
   identity: string, now: Date, save: (checkpoint: AccountState) => Promise<void>,
 ): Promise<{ result: ImportResult; duplicate: boolean }> {
-  // A posted-only reader can return no rows while authorizations are still pending.
-  if (job.skippedPending !== undefined && job.rows.length === 0 && !job.balance) {
+  const { bank, actualAccount } = options.routes.get(job.alias)!;
+  // Archive empty BofA exports and pending-only SoFi exports before seeding an opening balance.
+  if ((bank === 'bofa' || job.skippedPending !== undefined) && job.rows.length === 0 && !job.balance) {
     const result = { added: 0, updated: 0 };
     reportBalance(options, job, result);
     return { result, duplicate: false };
   }
   const duplicate = previous?.importedHashes.includes(job.hash) ?? false;
   const result = duplicate && !job.balance ? { added: 0, updated: 0 } :
-    await options.importRows(options.routes.get(job.alias)!.actualAccount, job.rows, {
+    await options.importRows(actualAccount, job.rows, {
       balance: job.balance, cutoff: options.cutoff, setStartingBalance: Boolean(job.balance && (!previous || forced)),
       skipTransactions: duplicate,
     });

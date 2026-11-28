@@ -52,20 +52,22 @@ storage, indexed by an account hash.
 3. Set the inclusive range from the importer's next export date. Select **Download CSV** or **Download all**. Check Downloads for `BofA<last4>_Activity_<from>_<to>.csv` before selecting **Confirm file saved**. A valid empty range displays **No transactions in this date range**.
 4. Configure a private `"bank": "bofa"` alias for each account with the matching `deposit` or `card` family. Drop completed files into the inbox and run `ops/real/import.sh`. Check the balance result for deposits and reconcile cards manually. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
-The deposit script converts the first activity API page to deposit CSV using
-completed transactions and their running balances. The start date must be on
-or after BofA's reported activity start. If BofA advertises more pages, the
-page must be in descending posted-date order and contain a completed posting
-before the selected start day. Use the bank's own CSV for older or uncovered
-deposit activity.
+The script converts deposit activity to CSV using completed transactions and
+their running balances. The response must explicitly report no next-page token,
+and the start date must be on or after BofA's reported activity start. Use the
+bank's own CSV for older activity or a paginated response. The captured API
+sample covers the initial request only.
 
 For a card, the script reads the closing dates from the bank's statement picker,
 requests each overlapping statement and current activity when applicable, and
-takes the rows posted within the selected dates. It can cover dates after the
-oldest closing date shown. Use the bank's own statement exports for earlier
+takes the rows posted within the selected dates. It checks the account suffix
+in each download header and the closing month for historical statements. It can
+cover dates after the oldest closing date shown. Use the bank's own statement exports for earlier
 dates. The panel saves no file and leaves the prior date in place if it cannot
 cover the range. [BofA formats and reconciliation](../README.md#bank-of-america)
 
 Account and statement tokens stay in memory. Requests use the signed-in
 session on the same BofA origin. The script stores only confirmed end dates
 under keys derived from hashes of the account IDs.
+If two accounts have the same masked family label, use the bank's own
+downloads and separate alias folders.

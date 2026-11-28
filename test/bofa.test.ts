@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { importIntoActual, readStatementImportConfig } from '../src/actual.js';
 import { matchStatement, parseAccounts, readStatement, readStatementFile } from '../src/importers/reader-registry.js';
 import type { AccountFamily } from '../src/importers/source-adapter.js';
+import { runSingleStatement } from '../src/inbox.js';
 
 const depositHeader = 'Date,Description,Amount,Running Bal.';
 const cardHeader = 'Posted Date,Reference Number,Payee,Address,Amount';
@@ -83,10 +85,44 @@ test('rejects malformed statements and unusable reference numbers with fixed mes
   await assert.rejects(parse(Buffer.concat([Buffer.from(card), Buffer.of(0xff)])), /not valid UTF-8/);
 });
 
+test('rejects an incomplete deposit table when the summary totals or opening balance disagree', async () => {
+  const deposit = await readFile(fixture('deposit'), 'utf8');
+  for (const body of [
+    deposit.trimEnd().split('\n').slice(0, -1).join('\n'),
+    deposit.replace(',"2,219.44"\n\n', ',"2,319.44"\n\n'),
+    deposit.replace(',,"1,000.00"\n01/02', ',,"2,000.00"\n01/02'),
+  ]) await assert.rejects(parse(body), /summary does not match its transaction rows/);
+});
+
+test('a balance-free empty export leaves the next deposit eligible to set its opening balance', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bgfin-bofa-empty-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const empty = join(root, 'empty.csv');
+  await writeFile(empty, depositHeader);
+  const reports: string[] = [];
+  const opening: boolean[] = [];
+  const options: Parameters<typeof runSingleStatement>[0] = {
+    dataRoot: root, repository: process.cwd(), routes, cutoff: '2026-01-02', budgetIdentity: 'fake-budget',
+    report: message => reports.push(message), warn: () => {},
+    async importRows(_account, rows, statement) {
+      opening.push(statement.setStartingBalance);
+      return { added: rows.length, updated: 0 };
+    },
+  };
+  const run = async (path: string) => runSingleStatement(options, await readStatementFile(path, { routes, alias: 'deposit' }));
+  assert.deepEqual(await run(empty), { added: 0, updated: 0 });
+  assert.match(reports[0], /balance check: skipped/);
+  assert.deepEqual(opening, []);
+  await run(fixture('deposit'));
+  assert.deepEqual(opening, [true]);
+});
+
 test('Actual reconciles BofA deposits and deduplicates both layouts across replays and overlaps', {
   skip: process.env.BGFIN_CONTAINER_TESTS !== '1' && 'Requires the Docker job image',
 }, async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'bgfin-bofa-test-'));
+  // Actual may still flush metadata after shutdown resolves.
+  process.once('exit', () => rmSync(dataDir, { recursive: true, force: true }));
   const api = await import('@actual-app/api');
   const client = await api.init({ dataDir, verbose: false });
   try {
@@ -116,6 +152,5 @@ test('Actual reconciles BofA deposits and deduplicates both layouts across repla
     }
   } finally {
     await api.shutdown();
-    await rm(dataDir, { recursive: true, force: true });
   }
 });

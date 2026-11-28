@@ -48,7 +48,10 @@ function bofaSummaryWidth(header) {
 
 function bofaSummary(rows, width) {
   const seen = new Set();
+  let opening;
   let ending;
+  let credits;
+  let debits;
   for (const cells of rows) {
     if (cells.length !== width || (width === 3 && cells[1].trim()))
       throw new InvalidCsv('BofA CSV has an invalid summary row.');
@@ -62,9 +65,29 @@ function bofaSummary(rows, width) {
     const amountMinor = bofaCents(cells[width - 1]);
     const date = (start ?? end)?.[1];
     const asOf = date ? bofaIsoDate(date) : undefined;
+    if (start) opening = amountMinor;
     if (end) ending = { amountMinor, asOf };
+    if (key === 'total credits') credits = amountMinor;
+    if (key === 'total debits') debits = amountMinor;
   }
-  return ending;
+  return { opening, ending, credits, debits };
+}
+
+function confirmBofaSummary(summary, rows, openingRow) {
+  if (!summary) return;
+  const { opening, ending, credits, debits } = summary;
+  let actualCredits = 0n;
+  let actualDebits = 0n;
+  for (const { amountMinor } of rows) {
+    if (amountMinor > 0) actualCredits += BigInt(amountMinor);
+    else actualDebits += BigInt(amountMinor);
+  }
+  const start = opening ?? openingRow;
+  if ((opening !== undefined && openingRow !== undefined && opening !== openingRow) ||
+      (credits !== undefined && BigInt(credits) !== actualCredits) ||
+      (debits !== undefined && BigInt(debits) !== actualDebits) ||
+      (start !== undefined && ending && BigInt(start) + actualCredits + actualDebits !== BigInt(ending.amountMinor)))
+    throw new InvalidCsv('BofA CSV summary does not match its transaction rows.');
 }
 
 export function readBofaCsv(text, expectedFamily) {
@@ -79,10 +102,11 @@ export function readBofaCsv(text, expectedFamily) {
   const family = depositOrder ? 'deposit' : 'card';
   if (expectedFamily !== undefined && family !== expectedFamily)
     throw new InvalidCsv('BofA CSV layout conflicts with the configured account family.');
-  const ending = width ? bofaSummary(records.slice(1, headerIndex), width) : undefined;
+  const summary = width ? bofaSummary(records.slice(1, headerIndex), width) : undefined;
+  const ending = summary?.ending;
   const rows = [];
   const references = new Set();
-  let openingSeen = false;
+  let openingRow;
   for (const record of records.slice(headerIndex + 1)) {
     if (record.length !== order.length) throw new InvalidCsv('A BofA CSV row has the wrong number of columns.');
     const cells = order.map(index => record[index]);
@@ -93,17 +117,16 @@ export function readBofaCsv(text, expectedFamily) {
       const [, , amount, runningBalance] = cells;
       const opening = !amount.trim() && bofaOpening.exec(payee);
       if (opening) {
-        if (openingSeen || rows.length) throw new InvalidCsv('BofA CSV has an unexpected opening balance row.');
+        if (openingRow !== undefined || rows.length) throw new InvalidCsv('BofA CSV has an unexpected opening balance row.');
         if (opening[1]) bofaIsoDate(opening[1]);
-        bofaCents(runningBalance);
-        openingSeen = true;
+        openingRow = bofaCents(runningBalance);
         continue;
       }
       const amountMinor = bofaCents(amount);
       const balanceMinor = runningBalance.trim() ? bofaCents(runningBalance) : undefined;
       if (ending?.asOf && postedDate > ending.asOf)
         throw new InvalidCsv('BofA CSV has a transaction after the ending balance date.');
-      rows.push({ postedDate, payee, amountMinor, balanceMinor, cells });
+      rows.push({ postedDate, payee, amountMinor, balanceMinor });
     } else {
       const reference = cells[1].trim();
       if (!/^\d+$/.test(reference) || /^0+$/.test(reference) || references.has(reference))
@@ -112,5 +135,6 @@ export function readBofaCsv(text, expectedFamily) {
       rows.push({ postedDate, payee, reference, amountMinor: bofaCents(cells[4]), cells });
     }
   }
+  confirmBofaSummary(summary, rows, openingRow);
   return { family, rows, ending };
 }

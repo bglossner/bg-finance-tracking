@@ -3,6 +3,7 @@
 // @description  Download posted Bank of America activity as CSV from the signed-in account overview.
 // @version      1.0.0
 // @match        https://secure.bankofamerica.com/accounts-home/
+// @match        https://secure.bankofamerica.com/accounts-home/?*
 // @grant        none
 // @noframes
 // @run-at       document-idle
@@ -22,6 +23,7 @@
     const categories = payload?.["decorate-accounts-overview"]?.["global-navigation"]?.productCategories;
     if (!Array.isArray(categories)) throw new Error("BofA account data has an unfamiliar shape.");
     const accounts = new Map();
+    const labels = new Set();
     for (const category of categories) {
       let family;
       if (category?.categoryType === "Banking") family = "deposit";
@@ -33,8 +35,12 @@
         const last4 = lastFour(account?.name);
         if (!hasToken(id) || !last4) continue;
         const label = `${family === "deposit" ? "Deposit account" : "Credit card"} …${last4}`;
-        if (accounts.has(id) && accounts.get(id).label !== label)
-          throw new Error("BofA returned conflicting account details.");
+        if (accounts.has(id)) {
+          if (accounts.get(id).label !== label) throw new Error("BofA returned conflicting account details.");
+          continue;
+        }
+        if (labels.has(label)) throw new Error("BofA returned accounts with the same masked label.");
+        labels.add(label);
         accounts.set(id, { id, family, last4, label });
       }
     }
@@ -63,16 +69,29 @@
     return { current, closed };
   }
 
-  function statementIds({ current, closed }, from, to) {
+  function statementPeriods({ current, closed }, from, to) {
     const dates = [...closed.keys()].sort();
     // The first listed close has no known preceding period. Include both
     // adjacent exports when a requested date falls on a closing day.
     if (!dates.length || from <= dates[0]) return null;
     const latest = dates.at(-1);
     if (to >= latest && !current) return null;
-    const ids = dates.slice(1).filter((close, i) => close >= from && dates[i] <= to).map(close => closed.get(close));
-    if (to >= latest) ids.push(current);
-    return ids;
+    const periods = dates.slice(1).map((end, i) => ({ id: closed.get(end), start: dates[i], end }))
+      .filter(({ start, end }) => end >= from && start <= to);
+    if (to >= latest) periods.push({ id: current, start: latest });
+    return periods;
+  }
+
+  function matchesCardFile(response, last4, end) {
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const match = /^attachment\s*;\s*filename\s*=\s*(?:"([^"]+)"|([^;\s]+))\s*$/i.exec(disposition);
+    const filename = match?.[1] ?? match?.[2];
+    const mask = filename && /^([A-Za-z\d _-]+)_(\d{4})\.csv$/i.exec(filename);
+    if (!mask || mask[2] !== last4) return false;
+    if (!end) return true;
+    const month = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" })
+      .format(new Date(`${end}T00:00:00Z`));
+    return mask[1].replaceAll(" ", "").toLowerCase() === `${month}${end.slice(0, 4)}`.toLowerCase();
   }
 
   async function requestOk(ctx, spec) {
@@ -116,24 +135,22 @@
     if (identifier?.adx !== account.id || lastFour(identifier.formattedAccountNumber) !== account.last4 ||
         !Array.isArray(transactions) || !paging || typeof paging !== "object" || Array.isArray(paging))
       throw new Error("BofA deposit activity has an unfamiliar shape or account.");
+    if (!Object.hasOwn(paging, "pagingNextPageItemToken"))
+      throw new Error("BofA deposit activity has an unfamiliar paging state.");
     const next = paging.pagingNextPageItemToken;
-    if (next !== undefined && next !== null && next !== "" && !hasToken(next))
+    if (next !== null && next !== "" && !hasToken(next))
       throw new Error("BofA deposit activity has an invalid paging state.");
-    if (from < activityStart(activity.formattedAttributes?.activityDate)) return null;
+    if (next || from < activityStart(activity.formattedAttributes?.activityDate)) return null;
     const completed = [];
     for (const transaction of transactions) {
       const status = transaction?.status?.value;
       if (typeof status !== "string" || !status.trim()) throw new Error("BofA transaction status is missing.");
       if (status.trim().toLowerCase() !== "completed") continue;
-      if (transaction.accountIdentifier?.adxid !== undefined && transaction.accountIdentifier.adxid !== account.id)
-        throw new Error("BofA returned activity for a different account.");
+      if (transaction.accountIdentifier?.adxid !== account.id)
+        throw new Error("BofA transaction account could not be verified.");
       const date = bofaIsoDate(transaction.formattedPostedDate ?? "");
       completed.push({ date, transaction });
     }
-    // The capture contains the first page request only. Use a partial page
-    // only when descending postings extend strictly before the first day.
-    if (next && (!completed.some(({ date }) => date < from) ||
-        completed.some(({ date }, index) => index > 0 && date > completed[index - 1].date))) return null;
     const rows = completed.filter(({ date }) => date >= from && date <= to)
       .map(({ transaction }) => [
         transaction.formattedPostedDate,
@@ -196,13 +213,16 @@
       const details = await requestOk(ctx, {
         path: `${detailsPath}?${query}`, method: "GET", headers: { Accept: "text/html" }, allowSameOriginRedirect: true,
       });
-      const ids = statementIds(readStatementPeriods(ctx.parseHtml(await details.text())), from, to);
-      if (ids === null) return null;
+      const periods = statementPeriods(readStatementPeriods(ctx.parseHtml(await details.text())), from, to);
+      if (periods === null) return null;
       const rows = [];
-      for (const id of ids) {
+      for (const { id, start, end } of periods) {
         const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, id));
+        if (!matchesCardFile(response, account.last4, end)) throw new Error("BofA card export has an unexpected account or period.");
         const text = await this.decodeResponse(await response.blob());
         for (const row of readBofaCsv(text, "card").rows) {
+          if (row.postedDate < start || (end && row.postedDate > end))
+            throw new Error("BofA card export has a posting outside its statement period.");
           if (row.postedDate >= from && row.postedDate <= to) rows.push(row.cells);
         }
       }

@@ -81,6 +81,10 @@
     // Historical attachments identify a month, so the header cannot distinguish
     // two different closing dates in that month.
     if (periods.some(({ end }) => dates.some(date => date !== end && date.slice(0, 7) === end.slice(0, 7)))) return null;
+    const monthIndex = (date) => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
+    // The picker gives closing dates only. A missing month leaves the opening of
+    // the later period unknown.
+    if (periods.some(({ start, end }) => monthIndex(end) - monthIndex(start) > 1)) return null;
     if (to >= latest) periods.push({ id: current, start: latest });
     return periods;
   }

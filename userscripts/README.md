@@ -64,8 +64,8 @@ takes the rows posted within the selected dates. It checks the account suffix
 and closing month in historical download headers. A current-activity filename
 must identify itself as `Current` or `Current Transactions`. Identical postings
 repeated across two periods are included once. Use the bank's own exports
-for dates through the oldest closing date, months with two closing dates, or
-when the script cannot verify a response.
+for dates through the oldest closing date, gaps between statement months,
+months with two closing dates, or when the script cannot verify a response.
 The panel keeps the prior date in those cases. [BofA formats and reconciliation](../README.md#bank-of-america)
 
 Account and statement tokens stay in memory. Requests use the signed-in

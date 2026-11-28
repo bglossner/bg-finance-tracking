@@ -213,6 +213,16 @@ test('declines a card period if two closes share the same attachment month', asy
   assert.equal(response, null);
 });
 
+test('declines selected card coverage across a missing statement month', async () => {
+  const { bofaAdapter } = load();
+  const withGap = html.replace(/<option[^>]*name="transaction_period_date_12_03_2025"[^>]*>[^]*?<\/option>/, '');
+  const response = await bofaAdapter.fetchDownload({ parseHtml, async request(spec) {
+    assert.ok(isDetails(spec));
+    return new Response(withGap);
+  } }, card, '2025-12-01', '2026-01-02');
+  assert.equal(response, null);
+});
+
 test('rejects invalid response bytes, payloads, family and dates, and recognizes a clean empty export', async () => {
   const { bofaAdapter } = load();
   const inspect = (csv, account = card) => ({ ...bofaAdapter.validateResponse(csv, account, from, to) });

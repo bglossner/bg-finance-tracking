@@ -64,11 +64,20 @@ test('uses only posted running balances and skips differing endpoints with ambig
   const [_, ...lines] = (await readFile(fixture('sofi-synthetic.csv'), 'utf8')).trimEnd().split('\n');
   const reversed = await parse([header, ...lines.reverse()].join('\n'));
   assert.deepEqual(reversed.balance, { amountMinor: 10440, asOf: '2026-01-04' });
-  const ambiguous = await parse(`${header}\n2099-05-01,Imaginary Return,TRANSFER,1,6,Posted\n2099-05-01,Imaginary Pay,TRANSFER,-1,5,Posted`);
+  const latest = [
+    '2099-05-01,Imaginary Return,TRANSFER,1,6,Posted',
+    '2099-05-01,Imaginary Pay,TRANSFER,-1,5,Posted',
+  ];
+  const ambiguous = await parse([header, ...latest].join('\n'));
   assert.equal(ambiguous.rows.length, 2);
   assert.equal(ambiguous.balance, undefined);
-  const withPriorDay = await parse(`${header}\n2099-05-01,Imaginary Return,TRANSFER,1,6,Posted\n2099-05-01,Imaginary Pay,TRANSFER,-1,5,Posted\n2099-04-30,Imaginary Deposit,TRANSFER,1,6,Posted`);
+  const withPriorDay = await parse([header, ...latest, '2099-04-30,Imaginary Deposit,TRANSFER,1,6,Posted'].join('\n'));
   assert.deepEqual(withPriorDay.balance, { asOf: '2099-05-01', amountMinor: 600 });
+  const withPriorChain = await parse([
+    header, ...latest, ...latest.map(row => row.replace('2099-05-01', '2099-04-30')),
+    '2099-04-29,Imaginary Deposit,TRANSFER,1,6,Posted',
+  ].join('\n'));
+  assert.deepEqual(withPriorChain.balance, { asOf: '2099-05-01', amountMinor: 600 });
   const pending = await parse(`${header}\n,,TRANSFER,,,Pending\n,,TRANSFER,,,In Progress\n,,TRANSFER,,,Imaginary Future Status`);
   assert.deepEqual(pending.rows, []);
   assert.equal(pending.balance, undefined);

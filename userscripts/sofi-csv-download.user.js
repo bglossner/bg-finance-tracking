@@ -73,6 +73,17 @@
 
   const sofiCsvColumns = ['date', 'description', 'type', 'amount', 'current balance', 'status'];
 
+  // @ts-check
+
+  /** @param {string} value */
+  function toCents(value) {
+    const match = /^([+-]?)(\d+)(?:\.(\d{1,2}))?$/.exec(value.trim());
+    if (!match) throw new Error('Statement has an invalid amount.');
+    const cents = BigInt(match[2]) * 100n + BigInt((match[3] ?? '').padEnd(2, '0'));
+    if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Statement amount exceeds the supported range.');
+    return Number(match[1] === '-' ? -cents : cents);
+  }
+
   function validDate(date) {
     if (typeof date !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date))
       return false;
@@ -344,10 +355,10 @@
     });
   }
 
-  function validateCsv(text, columns) {
+  function validateCsv(text, columns, validateRows = () => ({ ok: true })) {
     try {
       const rows = readCsvTable(text, columns);
-      return rows.length ? { ok: true } : { ok: false, reason: "no-transactions" };
+      return rows.length ? validateRows(rows) : { ok: false, reason: "no-transactions" };
     } catch (error) {
       if (error instanceof InvalidCsv) return { ok: false, reason: "not-csv" };
       throw error;
@@ -759,6 +770,24 @@
     return token;
   }
 
+  function validateActivity(rows, from, to) {
+    let inRange = false;
+    for (const [rawDate, description, type, amount, , status] of rows) {
+      const date = rawDate.trim();
+      const valid = validDate(date);
+      if (status.trim().toLowerCase() === "posted") {
+        if (!valid || !description.trim() || !type.trim()) return { ok: false, reason: "not-csv" };
+        try {
+          toCents(amount);
+        } catch {
+          return { ok: false, reason: "not-csv" };
+        }
+      }
+      if (valid && date >= from && date <= to) inRange = true;
+    }
+    return inRange ? { ok: true } : { ok: false, reason: "no-transactions" };
+  }
+
   const sofiAdapter = {
     id: "sofi",
     label: "SoFi",
@@ -791,8 +820,8 @@
         headers: { Accept: "text/csv", "csrf-token": token },
       };
     },
-    validateResponse(text) {
-      return validateCsv(text, sofiCsvColumns);
+    validateResponse(text, account, from, to) {
+      return validateCsv(text, sofiCsvColumns, (rows) => validateActivity(rows, from, to));
     },
     filename(account, from, to) {
       if (typeof account.last4 !== "string" || !/^\d{4}$/.test(account.last4) || !validRange(from, to))

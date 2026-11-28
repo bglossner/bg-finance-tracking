@@ -7,7 +7,7 @@ const core = read('core.js').trimEnd();
 const check = process.argv.includes('--check');
 const builds = [
   ['chase', 'chase-qfx-download.user.js'],
-  ['sofi', 'sofi-csv-download.user.js', ['../src/importers/sofi-columns.js']],
+  ['sofi', 'sofi-csv-download.user.js', ['../src/importers/sofi-columns.js', '../src/importers/money.js']],
 ];
 
 for (const [bank, filename, modules = []] of builds) {

@@ -342,10 +342,10 @@
     });
   }
 
-  function validateCsv(text, columns) {
+  function validateCsv(text, columns, validateRows = () => ({ ok: true })) {
     try {
       const rows = readCsvTable(text, columns);
-      return rows.length ? { ok: true } : { ok: false, reason: "no-transactions" };
+      return rows.length ? validateRows(rows) : { ok: false, reason: "no-transactions" };
     } catch (error) {
       if (error instanceof InvalidCsv) return { ok: false, reason: "not-csv" };
       throw error;

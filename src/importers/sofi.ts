@@ -33,18 +33,16 @@ function dayBalances(rows: BalanceRow[]) {
 }
 
 function statementBalance(balances: Map<string, BalanceRow[]>): StatementBalance | undefined {
-  const [asOf, previous] = [...balances.keys()].sort().reverse();
+  const dates = [...balances.keys()].sort();
+  const asOf = dates.at(-1);
   if (!asOf) return undefined;
-  let candidates = dayBalances(balances.get(asOf)!);
-  let closing = new Set(candidates.map(candidate => candidate.closing));
-  if (closing.size > 1 && previous) {
-    const prior = new Set(dayBalances(balances.get(previous)!).map(candidate => candidate.closing));
-    // A preceding day's independently determined closing balance can
-    // distinguish opposite-signed same-day rows whose deltas fit either order.
-    if (prior.size === 1) {
-      candidates = candidates.filter(candidate => prior.has(candidate.opening));
-      closing = new Set(candidates.map(candidate => candidate.closing));
-    }
+  let closing = new Set<bigint>();
+  for (const date of dates) {
+    const candidates = dayBalances(balances.get(date)!);
+    const connected = candidates.filter(candidate => closing.has(candidate.opening));
+    // Earlier posted days can break a tie. If a day cannot connect to the
+    // previous close, start from that day's independently possible balances.
+    closing = new Set((connected.length ? connected : candidates).map(candidate => candidate.closing));
   }
   if (closing.size === 1) return { asOf, amountMinor: Number([...closing][0]) };
 }

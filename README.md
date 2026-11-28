@@ -127,8 +127,8 @@ include the same set of identical transactions for each date.
 
 The newest posted date supplies the balance check. If several postings share
 that date, the reader uses the same-day running balances to determine which
-end of the rows is newest. If both orders fit, the previous posted day's balance
-can resolve the tie. A missing balance or ambiguous order skips the check for that
+end of the rows is newest. If both orders fit, earlier posted days can resolve
+the tie when the running balances connect. A missing balance or ambiguous order skips the check for that
 file. If that was the first import with posted rows, use an explicit reset when a
 later export supplies a valid balance. A pending-only export does not advance the
 import checkpoint.

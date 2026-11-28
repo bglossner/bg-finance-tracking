@@ -55,6 +55,24 @@
     return token;
   }
 
+  function validateActivity(rows, from, to) {
+    let inRange = false;
+    for (const [rawDate, description, type, amount, , status] of rows) {
+      const date = rawDate.trim();
+      const valid = validDate(date);
+      if (status.trim().toLowerCase() === "posted") {
+        if (!valid || !description.trim() || !type.trim()) return { ok: false, reason: "not-csv" };
+        try {
+          toCents(amount);
+        } catch {
+          return { ok: false, reason: "not-csv" };
+        }
+      }
+      if (valid && date >= from && date <= to) inRange = true;
+    }
+    return inRange ? { ok: true } : { ok: false, reason: "no-transactions" };
+  }
+
   const sofiAdapter = {
     id: "sofi",
     label: "SoFi",
@@ -87,8 +105,8 @@
         headers: { Accept: "text/csv", "csrf-token": token },
       };
     },
-    validateResponse(text) {
-      return validateCsv(text, sofiCsvColumns);
+    validateResponse(text, account, from, to) {
+      return validateCsv(text, sofiCsvColumns, (rows) => validateActivity(rows, from, to));
     },
     filename(account, from, to) {
       if (typeof account.last4 !== "string" || !/^\d{4}$/.test(account.last4) || !validRange(from, to))

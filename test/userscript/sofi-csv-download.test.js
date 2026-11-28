@@ -85,12 +85,14 @@ test('uses a fresh cookie in the request header and the observed inclusive query
 
 test('validates only complete CSVs and distinguishes a clean empty date range from error pages', () => {
   const { sofiAdapter } = load();
-  const verify = text => ({ ...sofiAdapter.validateResponse(text) });
+  const verify = text => ({ ...sofiAdapter.validateResponse(text, undefined, from, to) });
   const header = csv.split('\n')[0];
   assert.deepEqual(verify('\uFEFF' + csv.replaceAll('\n', '\r\n')), { ok: true });
   assert.deepEqual(verify('  ' + header.toUpperCase() + '  \r\n'), { ok: false, reason: 'no-transactions' });
+  assert.deepEqual(verify(`${header}\n2026-02-01,Imaginary Deposit,TRANSFER,1,1,Posted`), { ok: false, reason: 'no-transactions' });
   for (const body of ['', '<!doctype html><title>Imaginary Sign-in</title>', '{"error":"synthetic"}',
-    `${header}\n<html>Imaginary Login</html>`, `${header}\n2026-01-02,"Imaginary unclosed`, header.replace('Status', 'Other')]) {
+    `${header}\n<html>Imaginary Login</html>`, `${header}\n2026-02-30,Imaginary Deposit,TRANSFER,1,1,Posted`,
+    `${header}\n2026-01-03,Imaginary Deposit,TRANSFER,1.001,1,Posted`, `${header}\n2026-01-02,"Imaginary unclosed`, header.replace('Status', 'Other')]) {
     assert.deepEqual(verify(body), { ok: false, reason: 'not-csv' });
   }
 });

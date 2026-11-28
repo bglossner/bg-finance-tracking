@@ -63,7 +63,7 @@
           },
           {
             "name": "sec-ch-ua",
-            "value": "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\""
+            "value": "\"Chromium\";v=\"999\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"999\""
           },
           {
             "name": "sec-ch-ua-mobile",
@@ -87,7 +87,7 @@
           },
           {
             "name": "user-agent",
-            "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+            "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/999.0.0.0 Safari/537.36"
           },
           {
             "name": "x-datadog-origin",
@@ -153,7 +153,7 @@
           },
           {
             "name": "date",
-            "value": "Sat, 28 Nov 2026 06:23:21 GMT"
+            "value": "Sat, 28 Nov 2026 00:00:00 GMT"
           },
           {
             "name": "expires",

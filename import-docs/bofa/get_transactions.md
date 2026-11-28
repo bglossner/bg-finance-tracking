@@ -53,9 +53,9 @@ Important format call outs for keys:
 Example transaction:
 ```json
 {
-  amount: { amount: <VALUE LIKE 2222.22>, displayAmount: '<IGNORE>' },
+  amount: { amount: <VALUE LIKE 8888.88>, displayAmount: '<IGNORE>' },
   status: { value: 'Completed' },
-  postedTimestamp: 1795175999000,
+  postedTimestamp: 8888888888888,
   transactionType: { code: '<CODE>' },
   accountIdentifier: {
     productCode: '<IGNORE>',
@@ -67,7 +67,7 @@ Example transaction:
   spendingCategoryCode: '<IGNORE>',
   displayTypeCode: { code: '<CODE>', value: '<VALUE>' },
   customizedDescription: '<DESCRIPTION>',
-  actualRunningBalanceAmount: { amount: <VALUE LIKE 2222.22>, displayAmount: '<IGNORE_THIS>' },
+  actualRunningBalanceAmount: { amount: <VALUE LIKE 8888.88>, displayAmount: '<IGNORE_THIS>' },
   transactionToken: '<TRANSACTION_TOKEN>',
   statementSeparator: 'Amount included in available balance',
   formattedPostedDate: 'MM/DD/YYYY',

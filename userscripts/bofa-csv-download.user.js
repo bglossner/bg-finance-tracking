@@ -110,7 +110,8 @@
       throw new InvalidCsv('BofA CSV has an invalid amount.');
     try {
       return toCents(number.replaceAll(',', ''));
-    } catch {
+    } catch(e) {
+        console.error('Caught error', e);
       throw new InvalidCsv('BofA CSV has an amount outside the supported range.');
     }
   }
@@ -217,7 +218,7 @@
           throw new InvalidCsv('BofA CSV has a transaction after the ending balance date.');
         rows.push({ postedDate, payee, amountMinor, balanceMinor });
       } else {
-        const reference = cells[1].trim();
+        const reference = cells[1].trim() || hashString(cells.join(''));
         if (!/^\d+$/.test(reference) || /^0+$/.test(reference) || references.has(reference))
           throw new InvalidCsv('BofA CSV has a missing, invalid or duplicate reference number.');
         references.add(reference);
@@ -237,6 +238,16 @@
       value.toISOString().slice(0, 10) === date
     );
   }
+
+    function hashString(str) {
+    let hash = 0;
+
+    for (let i = 0; i < str.length; i++) {
+        hash = (hash * 31 + str.charCodeAt(i)) % Number.MAX_SAFE_INTEGER;
+    }
+
+    return hash;
+}
 
   function shiftDays(date, days) {
     const value = new Date(`${date}T00:00:00Z`);
@@ -617,7 +628,8 @@
         let result;
         try {
           result = await getExport(row.account, from, to, visit);
-        } catch {
+        } catch(e) {
+            console.error('Caught error', e);
           if (isActive(visit)) showDebug("An export attempt failed.");
           if (attempt + 1 < attempts && isActive(visit)) await delay();
           continue;
@@ -626,7 +638,8 @@
         if (!result.ok) return validationMessage(result);
         try {
           downloadBlob(result.blob, adapter.filename(row.account, from, to));
-        } catch {
+        } catch(e) {
+            console.error('Caught error', e);
           return failure;
         }
         row.pendingEnd = to;
@@ -969,7 +982,8 @@
     const filename = match?.[1] ?? match?.[2];
     const mask = filename && /^([A-Za-z\d _-]+)_(\d{4})\.csv$/i.exec(filename);
     if (!mask || mask[2] !== last4) return false;
-    if (!end) return /^current(?:[ _-]*transactions)?$/i.test(mask[1]);
+    if (!mask[1]) return true;
+    if (!end) return /^current(?:[ _-]*transactions?)?$/i.test(mask[1]);
     const month = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" })
       .format(new Date(`${end}T00:00:00Z`));
     return mask[1].replaceAll(" ", "").toLowerCase() === `${month}${end.slice(0, 4)}`.toLowerCase();
@@ -1157,7 +1171,8 @@
       if (periods === null) return null;
       const byReference = new Map();
       for (const { id, start, end } of periods) {
-        const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, id));
+        const stxToken = new URLSearchParams(id).get('stx') ?? id;
+        const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, stxToken));
         if (!matchesCardFile(response, account.last4, end)) throw new Error("BofA card export has an unexpected account or period.");
         const text = await this.decodeResponse(await response.blob());
         for (const row of readBofaCsv(text, "card").rows) {

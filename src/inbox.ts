@@ -2,13 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdtemp, open, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { StartingBalanceError, type ImportResult, type ImportRow, type StatementImport } from './actual.js';
+import type { ImportResult, ImportRow, StatementImport } from './actual.js';
+import { atImportStage, ImportFailure, importFailureMessage, importMessages } from './import-diagnostics.js';
 import quarantineReasons from './importers/quarantine-reasons.json' with { type: 'json' };
 import { matchStatement, readStatement, statementExtension, statementHash, type ReaderFilter, type RoutedStatement, type Routes } from './importers/reader-registry.js';
 import { InvalidStatement, type StatementExtension } from './importers/source-adapter.js';
 import { nextExportWindow } from './state/export-window.js';
 import {
-  createDataRoot, directoryAccessError, IntakeDirectoryError, isMissing, loadAccounts, privateDirectory,
+  createDataRoot, directoryAccessError, isMissing, loadAccounts, privateDirectory,
   requirePrivateDirectory, requireWritableDirectory, saveAccounts, syncDirectory, withIntakeLock, type AccountState,
 } from './state/intake-state.js';
 
@@ -94,7 +95,7 @@ async function claimInbox(inbox: string, processing: string, cutoff: number, war
           await requireWritableDirectory(processing, 'processing');
           // Claim before reading so an atomic producer drop with the same
           // basename can only replace the inbox entry, never the claimed file.
-          if (await realpath(source) !== canonical) throw new Error('Inbox directory moved.');
+          if (await realpath(source) !== canonical) throw new ImportFailure('inboxMoved');
           const claimed = await mkdtemp(join(processing, `${alias ?? '_'}.`)).catch(error => {
             throw directoryAccessError(error, 'processing');
           });
@@ -120,18 +121,20 @@ async function claimInbox(inbox: string, processing: string, cutoff: number, war
 }
 
 async function* claimedFiles(processing: string, cutoff: number, warn: (error: unknown) => void): AsyncGenerator<Candidate> {
-  const names = await readdir(processing).catch(error => { throw directoryAccessError(error, 'processing'); });
+  const names = await atImportStage('claim', () => readdir(processing).catch(error => {
+    throw directoryAccessError(error, 'processing');
+  }));
   for (const name of names.sort()) {
     try {
       const route = /^(?:_|([a-zA-Z0-9][a-zA-Z0-9_-]*))\.[a-zA-Z0-9]{6}$/.exec(name);
-      if (!route) throw new Error('Invalid claimed job directory.');
+      if (!route) throw new ImportFailure('invalidClaimDirectory');
       const directory = await privateDirectory(join(processing, name), 'processing');
       const files = await readdir(directory);
       if (!files.length) {
         await rmdir(directory);
         continue;
       }
-      if (files.length !== 1) throw new Error('Invalid claimed job contents.');
+      if (files.length !== 1) throw new ImportFailure('invalidClaimContents');
       const path = join(directory, files[0]);
       const info = await lstat(path);
       if (info.mtimeMs <= cutoff) yield { path, info, alias: route[1] };
@@ -164,7 +167,7 @@ async function finishMove(candidate: Candidate, directory: string, role: 'archiv
 }
 
 async function move(candidate: Candidate, target: string): Promise<void> {
-  if (!await unchanged(candidate)) throw new Error('Statement changed during intake.');
+  if (!await unchanged(candidate)) throw new ImportFailure('statementChanged');
   await rename(candidate.path, target);
   await finishMove(candidate, dirname(target), 'archive');
 }
@@ -185,7 +188,7 @@ async function quarantine(directory: string, candidate: Candidate, reason: strin
     } finally {
       await explanation.close();
     }
-    if (!await unchanged(candidate)) throw new Error('Statement changed during intake.');
+    if (!await unchanged(candidate)) throw new ImportFailure('statementChanged');
     await rename(candidate.path, target);
   } catch (error) {
     await unlink(note);
@@ -212,7 +215,7 @@ async function prepare(candidate: Candidate, options: Options, blocked: Set<stri
   let contents: Buffer;
   try {
     const copy = await snapshot(candidate);
-    if (!copy) throw new Error('Claimed file changed.');
+    if (!copy) throw new ImportFailure('claimedFileChanged');
     contents = copy;
   } catch (error) {
     if (candidate.alias !== undefined) blocked.add(candidate.alias);
@@ -240,25 +243,25 @@ async function withAccounts<T>(options: ImportOptions, run: (
   context: { root: string; state: string; accounts: Map<string, AccountState>; identities: Map<string, string>; now: Date },
 ) => Promise<T>): Promise<T> {
   if (!options.routes.size || [...options.routes.keys()].some(alias => !safeAlias.test(alias))) {
-    throw new Error('Configure at least one alias using letters, digits, underscores or hyphens.');
+    throw new ImportFailure('invalidAliases');
   }
   if (options.setStartingBalance !== undefined && !options.routes.has(options.setStartingBalance)) {
-    throw new Error('Unknown account alias for --set-starting-balance.');
+    throw new ImportFailure('unknownResetAlias');
   }
   const now = options.now ?? new Date();
-  const root = await createDataRoot(options.dataRoot, options.repository);
-  const state = await privateDirectory(join(root, 'state'), 'state');
-  return withIntakeLock(state, async () => {
-    const accounts = await loadAccounts(state, options.warn);
+  const root = await atImportStage('intakeRoot', () => createDataRoot(options.dataRoot, options.repository));
+  const state = await atImportStage('intakeRoot', () => privateDirectory(join(root, 'state'), 'state'));
+  return atImportStage('lock', () => withIntakeLock(state, async () => {
+    const accounts = await atImportStage('intakeRoot', () => loadAccounts(state, options.warn));
     const identities = new Map([...options.routes].map(([alias, route]) => [alias,
       createHash('sha256').update(JSON.stringify([options.budgetIdentity, route.actualAccount, route.last4])).digest('hex'),
     ]));
     for (const [alias, identity] of identities) {
       const saved = accounts.get(alias);
-      if (saved && saved.identity !== identity) throw new Error('An account destination changed. Use a separate intake data root.');
+      if (saved && saved.identity !== identity) throw new ImportFailure('changedDestination');
     }
-    return run({ root, state, accounts, identities, now });
-  });
+    return atImportStage('import', () => run({ root, state, accounts, identities, now }));
+  }));
 }
 
 function signedAmount(cents: bigint): string {
@@ -321,7 +324,7 @@ export async function runSingleStatement(options: ImportOptions, job: RoutedStat
   return withAccounts(options, async ({ state, accounts, identities, now }) => {
     const forced = options.setStartingBalance !== undefined;
     if (forced && (options.setStartingBalance !== job.alias || !job.balance)) {
-      throw new Error('Supply a statement with a valid balance for the selected alias.');
+      throw new ImportFailure('singleBalanceMissing');
     }
     const { result } = await importJob(options, job, forced, accounts.get(job.alias), identities.get(job.alias)!, now,
       checkpoint => saveCheckpoint(state, accounts, job.alias, checkpoint));
@@ -332,33 +335,34 @@ export async function runSingleStatement(options: ImportOptions, job: RoutedStat
 export async function runInbox(options: Options): Promise<boolean> {
   return withAccounts(options, async ({ root, state, accounts: initialAccounts, identities, now }) => {
     let accounts = initialAccounts;
-    const inbox = await privateDirectory(join(root, 'inbox'), 'inbox');
-    const processing = await privateDirectory(join(inbox, '.processing'), 'processing');
-    const archive = await privateDirectory(join(root, 'archive'), 'archive');
-    const rejected = await privateDirectory(join(root, 'quarantine'), 'quarantine');
-    const intakeDevice = (await stat(processing)).dev;
-    if ((await stat(archive)).dev !== intakeDevice || (await stat(rejected)).dev !== intakeDevice) {
-      throw new Error('Inbox, archive and quarantine must be on the same filesystem.');
-    }
+    const { inbox, processing, archive, rejected, intakeDevice } = await atImportStage('intakeRoot', async () => {
+      const inbox = await privateDirectory(join(root, 'inbox'), 'inbox');
+      const processing = await privateDirectory(join(inbox, '.processing'), 'processing');
+      const archive = await privateDirectory(join(root, 'archive'), 'archive');
+      const rejected = await privateDirectory(join(root, 'quarantine'), 'quarantine');
+      const intakeDevice = (await stat(processing)).dev;
+      if ((await stat(archive)).dev !== intakeDevice || (await stat(rejected)).dev !== intakeDevice) {
+        throw new ImportFailure('intakeFilesystems');
+      }
+      return { inbox, processing, archive, rejected, intakeDevice };
+    });
     const jobs: Job[] = [];
     const blocked = new Set<string>();
     let success = true;
     let stateAvailable = true;
     function scanFailed(error: unknown) {
-      options.warn(error instanceof IntakeDirectoryError ? error.message :
-        'Inbox directory could not be scanned. Check its ownership and permissions.');
+      options.warn(importFailureMessage(error, 'claim'));
       success = false;
     }
     const cutoff = now.getTime() - options.minimumAgeSeconds * 1000;
-    await claimInbox(inbox, processing, cutoff, scanFailed);
+    await atImportStage('claim', () => claimInbox(inbox, processing, cutoff, scanFailed));
     for await (const candidate of claimedFiles(processing, cutoff, scanFailed)) {
       try {
         const job = await prepare(candidate, options, blocked);
         if (typeof job === 'string') await quarantine(rejected, candidate, job);
         else jobs.push(job);
       } catch (error) {
-        options.warn(error instanceof IntakeDirectoryError ? error.message :
-          'A file could not be prepared and remains pending. Check file permissions and statement parser availability.');
+        options.warn(importFailureMessage(error, 'claim'));
         success = false;
       }
     }
@@ -381,18 +385,18 @@ export async function runInbox(options: Options): Promise<boolean> {
           accountJobs.splice(accountJobs.indexOf(forced), 1);
           accountJobs.push(forced);
         } else {
-          options.warn(`${alias}: starting balance was not set. Drop a completed statement with a valid balance and retry.`);
+          options.warn(importMessages.resetBalanceMissing);
           success = false;
         }
       }
       for (const job of accountJobs) {
         try {
-          if (!await unchanged(job)) throw new Error('Claimed file changed.');
+          if (!await unchanged(job)) throw new ImportFailure('claimedFileChanged');
           await requireWritableDirectory(dirname(job.path), 'processing');
           const year = (job.latest ?? now.toISOString()).slice(0, 4);
           const accountArchive = await privateDirectory(join(archive, alias), 'archive');
           const annualArchive = await privateDirectory(join(accountArchive, year), 'archive', true);
-          if ((await stat(annualArchive)).dev !== intakeDevice) throw new Error('Archive crosses filesystems.');
+          if ((await stat(annualArchive)).dev !== intakeDevice) throw new ImportFailure('archiveFilesystem');
           const { result, duplicate } = await importJob(options, job, job === forced, accounts.get(alias), identities.get(alias)!, now,
             checkpoint => saveCheckpoint(state, accounts, alias, checkpoint).catch(async error => {
               // A directory fsync can fail after rename. Re-read the installed
@@ -410,9 +414,7 @@ export async function runInbox(options: Options): Promise<boolean> {
           if (job.skippedPending !== undefined) skippedPending = (skippedPending ?? 0) + job.skippedPending;
           files++;
         } catch (error) {
-          if (error instanceof IntakeDirectoryError) options.warn(error.message);
-          else options.warn(`${alias}: ${error instanceof StartingBalanceError ? error.message :
-            'intake failed. Check the budget connection and data directories before retrying.'}`);
+          options.warn(importFailureMessage(error, 'import'));
           success = false;
           break;
         }

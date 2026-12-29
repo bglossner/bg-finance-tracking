@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { ImportFailure, importNotices } from '../import-diagnostics.js';
 import { nextExportWindow } from './export-window.js';
 
 export interface AccountState {
@@ -27,11 +28,16 @@ export function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 }
 
-type IntakeDirectoryRole = 'intake' | 'inbox' | 'alias folder' | 'processing' | 'archive' | 'quarantine' | 'state';
+const directoryReasons = {
+  intake: 'intakeDirectory', inbox: 'inboxDirectory', 'alias folder': 'aliasDirectory',
+  processing: 'processingDirectory', archive: 'archiveDirectory', quarantine: 'quarantineDirectory',
+  state: 'stateDirectory',
+} as const;
+type IntakeDirectoryRole = keyof typeof directoryReasons;
 
-export class IntakeDirectoryError extends Error {
+export class IntakeDirectoryError extends ImportFailure {
   constructor(role: IntakeDirectoryRole) {
-    super(`Check the ${role} directory ownership and permissions.`);
+    super(directoryReasons[role]);
   }
 }
 
@@ -70,11 +76,11 @@ export async function privateDirectory(path: string, role: IntakeDirectoryRole =
 
 export async function createDataRoot(path: string, repository: string): Promise<string> {
   if (!isAbsolute(path) || resolve(path) !== path || await realpath(dirname(path)) !== dirname(path)) {
-    throw new Error('BGFIN_DATA_DIR must use an absolute path with an existing, canonical parent.');
+    throw new ImportFailure('canonicalDataRoot');
   }
   const offset = relative(repository, path);
   if (!offset || (!offset.startsWith('../') && offset !== '..' && !isAbsolute(offset))) {
-    throw new Error('BGFIN_DATA_DIR must be outside the repository.');
+    throw new ImportFailure('separateDataRoot');
   }
   return privateDirectory(path);
 }
@@ -116,26 +122,41 @@ export async function withIntakeLock<T>(state: string, run: () => Promise<T>): P
     throw directoryAccessError(error, 'state');
   });
   const pidFile = join(state, 'import.lock');
+  let pidWritten = false;
+  let failed = false;
   try {
     const lock = spawnSync('flock', ['--nonblock', '--conflict-exit-code', '75', '3'], {
       stdio: ['ignore', 'ignore', 'ignore', guard.fd],
     });
-    if (lock.status === 75) throw new Error('Inbox import lock is held.');
-    if (lock.status !== 0) throw new Error('Cannot acquire inbox import lock. Check that flock is installed.');
+    if (lock.status === 75) throw new ImportFailure('lockHeld');
+    if (lock.status !== 0) throw new ImportFailure('lockUnavailable');
     // Once the kernel lock is held, any old PID record is stale. This check
     // works across PID namespaces and does not signal or probe another process.
     const previous = await lstat(pidFile).catch(error => {
       if (!isMissing(error)) throw directoryAccessError(error, 'state');
     });
-    if (previous && !previous.isFile()) throw new Error('Invalid inbox lock record.');
+    if (previous && !previous.isFile()) throw new ImportFailure('invalidLockRecord');
     await atomicWrite(pidFile, `${process.pid}\n`).catch(error => { throw directoryAccessError(error, 'state'); });
-    try {
-      return await run();
-    } finally {
-      await unlink(pidFile).catch(error => { throw directoryAccessError(error, 'state'); });
-    }
+    pidWritten = true;
+    return await run();
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await guard.close();
+    try {
+      if (pidWritten) await unlink(pidFile);
+    } catch (error) {
+      if (!failed) {
+        failed = true;
+        throw directoryAccessError(error, 'state');
+      }
+    } finally {
+      try {
+        await guard.close();
+      } catch (error) {
+        if (!failed) throw directoryAccessError(error, 'state');
+      }
+    }
   }
 }
 
@@ -160,7 +181,7 @@ export async function loadAccounts(directory: string, warn: (message: string) =>
   try {
     const info = await file.stat();
     if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || (info.mode & 0o077)) {
-      throw new Error('Expected a private state file owned by the importer.');
+      throw new ImportFailure('privateStateFile');
     }
     contents = await file.readFile('utf8');
   } finally {
@@ -175,7 +196,7 @@ export async function loadAccounts(directory: string, warn: (message: string) =>
   } catch {
     await rename(path, join(directory, `accounts.corrupt-${randomUUID()}.json`));
     await syncDirectory(directory, 'state');
-    warn('Corrupt accounts state preserved. Export windows will use the history cutoff until imports succeed.');
+    warn(importNotices.corruptState);
     return new Map();
   }
 }

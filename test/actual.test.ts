@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { importMessages } from '../src/import-diagnostics.js';
 import { rmSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -137,5 +138,11 @@ test('passes stable IDs, syncs a successful import, and shuts down on failure', 
   assert.deepEqual(calls.splice(0), ['init', 'download', 'import', 'sync', 'shutdown']);
   rejected = true;
   await assert.rejects(importIntoActual(api, config, [row]), /rejected/);
-  assert.deepEqual(calls, ['init', 'download', 'import', 'shutdown']);
+  assert.deepEqual(calls.splice(0), ['init', 'download', 'import', 'shutdown']);
+  await assert.rejects(importIntoActual({
+    ...api,
+    downloadBudget: async () => { calls.push('download'); throw new Error('synthetic private connection data'); },
+    shutdown: async () => { calls.push('shutdown'); throw new Error('synthetic private cleanup data'); },
+  }, config, [row]), { message: importMessages.budgetConnection });
+  assert.deepEqual(calls, ['init', 'download', 'shutdown']);
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { basename, extname, matchesGlob } from 'node:path';
 import type { ImportRow } from '../actual.js';
+import { ImportFailure } from '../import-diagnostics.js';
 import { readBofaStatement } from './bofa.js';
 import { ofxAccountSuffix, readChaseStatement } from './chase.js';
 import { readSoFiStatement } from './sofi.js';
@@ -49,7 +50,7 @@ export function parseAccounts(contents: string): Routes {
     }
     return routes;
   } catch {
-    throw new Error('Invalid accounts configuration. Expected aliases with actualAccount, last4, filename, an optional supported bank and an optional BofA family (deposit or card).');
+    throw new ImportFailure('invalidAccounts');
   }
 }
 

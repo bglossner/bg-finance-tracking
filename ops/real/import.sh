@@ -53,6 +53,13 @@ if (( $# )); then
         fail 'Unknown account alias for --set-starting-balance.'
 fi
 
+registry=$repo/src/import-diagnostics.json
+known_reasons=$(jq -er '[.failures[], .stages[]] | join("\n")' "$registry" 2>/dev/null) &&
+    fallback_reasons=$(jq -er '.stages | .jobStartup, .transport' "$registry" 2>/dev/null) ||
+    fail 'Cannot read the import diagnostics registry. Check the checkout.'
+job_startup=${fallback_reasons%%$'\n'*}
+job_transport=${fallback_reasons#*$'\n'}
+
 find_server
 [[ -n $server_id ]] || fail 'Run setup.sh to start the real Actual server.'
 check_server_data
@@ -102,7 +109,11 @@ status=0
 # scheduled runs retain the alias, status and date without the amount.
 local_balances=0
 if [[ -t 1 ]]; then local_balances=1; fi
-output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balances" '
+output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balances" -v known_reasons="$known_reasons" '
+    BEGIN {
+        entries = split(known_reasons, messages, "\n")
+        for (i = 1; i <= entries; i++) known[messages[i]] = 1
+    }
     function remember(message) {
         if (!seen[message]++) reasons[++count] = message
     }
@@ -118,32 +129,17 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
     /^[A-Za-z0-9_-]+: balance check: (matches|mismatch) as of [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ ||
     /^[A-Za-z0-9_-]+: balance check: skipped \((no valid LEDGERBAL|CSV has no statement balance)\)\.$/ ||
     /^[A-Za-z0-9_-]+: skipped pending: [0-9]+$/ { print }
-    /^[A-Za-z0-9_-]+: Starting balance is ambiguous\. Keep one standalone opening transaction before retrying\.$/ ||
-    /^[A-Za-z0-9_-]+: Actual supports opening dates from 1995-01-01 onward\.$/ ||
-    /^[A-Za-z0-9_-]+: starting balance was not set\. Drop a completed statement with a valid balance and retry\.$/ ||
-    /^[A-Za-z0-9_-]+: intake failed\. Check the budget connection and data directories before retrying\.$/ {
-        remember(substr($0, index($0, ": ") + 2))
-    }
     /^[A-Za-z0-9_-]+: to rebase, use --set-starting-balance [A-Za-z0-9_-]+ with a fresh statement containing a balance\.$/ {
         if ($1 == $6 ":") print
     }
-    /^Check the (intake|inbox|alias folder|processing|archive|quarantine|state) directory ownership and permissions\.$/ ||
-    $0 == "Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]" ||
-    $0 == "Set BGFIN_HISTORY_CUTOFF to a valid YYYY-MM-DD date (years 1000–9999)." ||
-    $0 == "Set BGFIN_MIN_FILE_AGE_SECONDS to a nonnegative integer." ||
-    $0 == "Set BGFIN_STALE_DAYS to a nonnegative integer." ||
-    $0 == "Inbox import lock is held." ||
-    $0 == "Cannot acquire inbox import lock. Check that flock is installed." ||
-    $0 == "Invalid inbox lock record." ||
-    $0 == "Expected a private state file owned by the importer." ||
-    $0 == "Inbox directory could not be scanned. Check its ownership and permissions." ||
-    $0 == "A file could not be prepared and remains pending. Check file permissions and statement parser availability." ||
-    $0 == "Cannot read accounts configuration. Set BGFIN_ACCOUNTS_FILE or create config/accounts.json." ||
-    $0 == "Invalid accounts configuration. Expected aliases with actualAccount, last4, filename, an optional supported bank and an optional BofA family (deposit or card)." ||
-    $0 == "Configure at least one alias using letters, digits, underscores or hyphens." ||
-    $0 == "An account destination changed. Use a separate intake data root." ||
-    $0 == "Inbox, archive and quarantine must be on the same filesystem." ||
-    $0 == "Inbox intake could not start. Check configuration and permissions." { remember($0) }
+    {
+        if ($0 in known) remember($0)
+        else {
+            # Older job images prefix some of the fixed failures with an alias.
+            reason = $0
+            if (sub(/^[A-Za-z0-9_-]+: /, "", reason) && (reason in known)) remember(reason)
+        }
+    }
     END {
         printf "files=%.0f duplicates=%.0f added=%.0f updated=%.0f skipped=%.0f stale=%.0f\n",
             files, duplicates, added, updated, skipped, stale
@@ -157,5 +153,6 @@ if (( status != 0 )); then
         # The inbox CLI exits 1 on a normal failure. Preserve transport and timeout errors too.
         if (( status == 1 )); then exit 1; fi
     fi
-    fail "Import failed (exit $status). Check the settings, Docker and intake permissions."
+    if (( status == 1 )); then fail "Import failed (exit $status). $job_startup"; fi
+    fail "Import failed (exit $status). $job_transport"
 fi

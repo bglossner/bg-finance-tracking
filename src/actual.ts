@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type * as Actual from '@actual-app/api';
+import { atImportStage, ImportFailure } from './import-diagnostics.js';
 import type { NormalizedTransaction, StatementBalance } from './importers/source-adapter.js';
 
 type ActualApi = Pick<typeof Actual,
@@ -23,7 +24,7 @@ export interface ImportResult {
   balanceCheck?: { date: string; difference: bigint };
 }
 
-export class StartingBalanceError extends Error {}
+export class StartingBalanceError extends ImportFailure {}
 
 interface ImportConnection {
   serverURL: string;
@@ -54,9 +55,13 @@ export function readStatementImportConfig(env: NodeJS.ProcessEnv, accountReferen
 }
 
 function readConnection(env: NodeJS.ProcessEnv): ImportConnection {
-  function required(key: string): string {
+  const missing = {
+    ACTUAL_SERVER_URL: 'missingServerUrl', ACTUAL_SERVER_PASSWORD: 'missingServerPassword',
+    ACTUAL_CACHE_DIR: 'missingCacheDirectory', ACTUAL_BUDGET_SYNC_ID: 'missingBudgetSyncId',
+  } as const;
+  function required(key: keyof typeof missing): string {
     const value = env[key];
-    if (!value?.trim()) throw new Error(`Set ${key}.`);
+    if (!value?.trim()) throw new ImportFailure(missing[key]);
     return value;
   }
 
@@ -116,7 +121,7 @@ function startingTransaction(transactions: AccountTransaction[]): AccountTransac
     .filter(row => row.starting_balance_flag || row.imported_id === startingBalanceId);
   if (candidates.length > 1 ||
       candidates.some(row => row.is_parent || row.is_child || row.subtransactions?.length || row.transfer_id)) {
-    throw new StartingBalanceError('Starting balance is ambiguous. Keep one standalone opening transaction before retrying.');
+    throw new StartingBalanceError('ambiguousBalance');
   }
   return candidates[0];
 }
@@ -130,7 +135,7 @@ async function balanceThrough(api: StatementApi, accountId: string, date: string
   const [year, month, day] = date.split('-').map(Number);
   // Actual converts Date back to the local calendar day in its inclusive query.
   const balance = await api.getAccountBalance(accountId, new Date(year, month - 1, day, 12));
-  if (!Number.isSafeInteger(balance)) throw new Error('Actual balance exceeds the supported range.');
+  if (!Number.isSafeInteger(balance)) throw new ImportFailure('actualBalanceRange');
   return BigInt(balance);
 }
 
@@ -139,7 +144,7 @@ function openingDate(cutoff: string, asOf: string, transactionDates: string[]): 
   const earliest = transactionDates.reduce((day, date) => date < day ? date : day, cutoff < asOf ? cutoff : asOf);
   const date = new Date(Date.parse(earliest) - 86_400_000).toISOString().slice(0, 10);
   if (date < '1995-01-01') {
-    throw new StartingBalanceError('Actual supports opening dates from 1995-01-01 onward.');
+    throw new StartingBalanceError('unsupportedOpeningDate');
   }
   return date;
 }
@@ -150,10 +155,10 @@ async function setOpeningTransaction(
   const transactions = await accountTransactions(api, accountId);
   const opening = startingTransaction(transactions);
   const through = await balanceThrough(api, accountId, balance.asOf);
-  if (opening && !Number.isSafeInteger(opening.amount)) throw new Error('Actual opening amount exceeds the supported range.');
+  if (opening && !Number.isSafeInteger(opening.amount)) throw new ImportFailure('actualOpeningRange');
   const previous = opening && opening.date <= balance.asOf ? BigInt(opening.amount) : 0n;
   const amount = Number(BigInt(balance.amountMinor) - through + previous);
-  if (!Number.isSafeInteger(amount)) throw new Error('Starting balance exceeds the supported range.');
+  if (!Number.isSafeInteger(amount)) throw new ImportFailure('startingBalanceRange');
 
   const date = openingDate(cutoff, balance.asOf, transactions.filter(row => row.id !== opening?.id).map(row => row.date));
   const fields = { amount, date, imported_id: startingBalanceId, starting_balance_flag: true };
@@ -181,15 +186,18 @@ export async function importIntoActual(
   api: ActualApi | StatementApi, config: ImportConfig, rows: ImportRow[], statement?: StatementImport,
 ): Promise<ImportResult> {
   const { serverURL, password, dataDir, syncId, e2ePassword } = config;
-  const client = await api.init({ serverURL, password, dataDir, verbose: false });
+  const client = await atImportStage('budgetConnection', () => api.init({ serverURL, password, dataDir, verbose: false }));
+  let failed = false;
   try {
-    await api.downloadBudget(syncId, { password: e2ePassword });
-    const accounts = await api.getAccounts();
-    const matches = accounts.filter(account => !account.closed && ('accountId' in config
-      ? account.id === config.accountId
-      : account.id === config.accountReference || account.name === config.accountReference));
-    if (matches.length !== 1) throw new Error('The alias must resolve to exactly one open account in the selected budget.');
-    const { id: accountId, offbudget } = matches[0];
+    const { id: accountId, offbudget } = await atImportStage('budgetConnection', async () => {
+      await api.downloadBudget(syncId, { password: e2ePassword });
+      const accounts = await api.getAccounts();
+      const matches = accounts.filter(account => !account.closed && ('accountId' in config
+        ? account.id === config.accountId
+        : account.id === config.accountReference || account.name === config.accountReference));
+      if (matches.length !== 1) throw new ImportFailure('accountResolution');
+      return matches[0];
+    });
     const statementApi = api as StatementApi;
     if (statement && (!statement.skipTransactions && rows.length || statement.setStartingBalance)) {
       // Actual's fuzzy matching can take a native opening transaction with
@@ -215,7 +223,7 @@ export async function importIntoActual(
         imported_id: row.imported_id,
         payee_name: row.payee,
       })));
-    if (result.errors.length) throw new Error('Actual rejected the import.');
+    if (result.errors.length) throw new ImportFailure('actualRejected');
     if (statement?.balance && statement.setStartingBalance) {
       await setOpeningTransaction(statementApi, client, accountId, offbudget, statement.balance, statement.cutoff);
     }
@@ -226,7 +234,14 @@ export async function importIntoActual(
       return { added: result.added.length, updated: result.updated.length, balanceCheck: { date, difference } };
     }
     return { added: result.added.length, updated: result.updated.length };
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await api.shutdown();
+    try {
+      await api.shutdown();
+    } catch (error) {
+      if (!failed) throw error;
+    }
   }
 }

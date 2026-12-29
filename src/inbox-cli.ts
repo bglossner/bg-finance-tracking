@@ -1,13 +1,16 @@
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
+import { ImportFailure, importFailureMessage, importMessages, importNotices, knownImportFailures } from './import-diagnostics.js';
 import { runInbox } from './inbox.js';
 import { parseAccounts } from './importers/reader-registry.js';
 import { quietActual, statementSettings } from './statement-config.js';
 
-function integerSetting(key: string, fallback: number): number {
+function integerSetting(key: 'BGFIN_MIN_FILE_AGE_SECONDS' | 'BGFIN_STALE_DAYS', fallback: number): number {
   const value = process.env[key];
   if (value === undefined) return fallback;
-  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error(`Set ${key} to a nonnegative integer.`);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new ImportFailure(key === 'BGFIN_MIN_FILE_AGE_SECONDS' ? 'invalidMinimumAge' : 'invalidStaleDays');
+  }
   return Number(value);
 }
 
@@ -16,14 +19,23 @@ async function main() {
   try {
     ({ values } = parseArgs({ options: { 'qfx-only': { type: 'boolean' }, 'qfx-or-bank-csv': { type: 'boolean' }, 'set-starting-balance': { type: 'string' } } }));
   } catch {
-    throw new Error('Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]');
+    throw new ImportFailure('usage');
   }
   const contents = await readFile(process.env.BGFIN_ACCOUNTS_FILE ?? 'config/accounts.json', 'utf8').catch(() => {
-    throw new Error('Cannot read accounts configuration. Set BGFIN_ACCOUNTS_FILE or create config/accounts.json.');
+    throw new ImportFailure('readAccounts');
   });
   const options = await statementSettings(process.env, parseAccounts(contents));
   const report = console.log.bind(console);
-  const warn = console.error.bind(console);
+  const printWarning = console.error.bind(console);
+  let reportedFailure = false;
+  const warn = (message: string) => {
+    if (message === importNotices.corruptState || /^[A-Za-z0-9_-]+: account is stale\.$/.test(message)) {
+      printWarning(message);
+      return;
+    }
+    reportedFailure = true;
+    printWarning(knownImportFailures.has(message) ? message : importMessages.import);
+  };
   const complete = await quietActual(() => runInbox({
     ...options, report, warn, setStartingBalance: values['set-starting-balance'],
     showBalanceDifference: process.stdout.isTTY,
@@ -32,13 +44,16 @@ async function main() {
     minimumAgeSeconds: integerSetting('BGFIN_MIN_FILE_AGE_SECONDS', 10),
     staleDays: integerSetting('BGFIN_STALE_DAYS', 10),
   }));
-  if (!complete) process.exitCode = 1;
+  if (!complete) {
+    if (!reportedFailure) printWarning(importMessages.import);
+    process.exitCode = 1;
+  }
 }
 
 process.umask(0o077);
 try {
   await main();
 } catch (error) {
-  console.error(error instanceof Error && !('code' in error) ? error.message : 'Inbox intake could not start. Check configuration and permissions.');
+  console.error(importFailureMessage(error, 'config'));
   process.exitCode = 1;
 }

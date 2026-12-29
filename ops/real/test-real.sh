@@ -184,24 +184,39 @@ check_failure_reason() {
 }
 
 for reason in 'Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]' \
-    'Set BGFIN_HISTORY_CUTOFF to a valid YYYY-MM-DD date (years 1000–9999).' 'Inbox import lock is held.'; do
+    'Set BGFIN_HISTORY_CUTOFF to a valid YYYY-MM-DD date (years 1000–9999).' 'Inbox import lock is held.' \
+    'Set ACTUAL_BUDGET_SYNC_ID.' 'Set ACTUAL_SERVER_URL to a valid HTTP or HTTPS URL.' \
+    'BGFIN_DATA_DIR must be outside the repository.' \
+    'BGFIN_DATA_DIR must use an absolute path with an existing, canonical parent.' \
+    'Configure at least one account alias.' \
+    'Import failed while opening the intake root. Check the mount and permissions.' \
+    'Import failed while connecting to the Actual budget. Check the server and budget settings.'; do
     check_failure_reason "$reason" "$reason"
 done
 for role in inbox 'alias folder' processing archive quarantine state; do
     reason="Check the $role directory ownership and permissions."
     check_failure_reason "$reason" "$reason"
 done
-generic='Import failed (exit 1). Check the settings, Docker and intake permissions.'
+generic='Import failed (exit 1). The job exited before reporting a known intake stage. Check Docker and the job image.'
+waiting=("$BGFIN_REAL_ROOT/intake/inbox"/{first,second,third}.csv)
+for file in "${waiting[@]}"; do printf '%s\n' 'synthetic input' > "$file"; done
+waiting_before=$(stat -c '%i:%s:%y' -- "${waiting[@]}")
 check_failure_reason 'Inbox import lock is held. FAKE_PRIVATE extra data' "$generic"
 check_failure_reason 'Check the FAKE_PRIVATE directory ownership and permissions.' "$generic"
 check_failure_reason 'Error reading FAKE_PRIVATE example.csv' "$generic"
+[[ $(stat -c '%i:%s:%y' -- "${waiting[@]}") == "$waiting_before" &&
+    ! -e $BGFIN_REAL_ROOT/intake/inbox/.processing ]]
+rm -- "${waiting[@]}"
 check_failure_reason 'FAKE_PRIVATE: Starting balance is ambiguous. Keep one standalone opening transaction before retrying.' \
     'Starting balance is ambiguous. Keep one standalone opening transaction before retrying.'
 empty_summary='files=0 duplicates=0 added=0 updated=0 skipped=0 stale=0'
+all_reasons=$(jq -r '.failures[], .stages[]' "$repo/src/import-diagnostics.json")
+if registered_output=$(TEST_JOB_DIAGNOSTIC="$all_reasons" "$ops_real/import.sh" 2>&1); then exit 1; fi
+[[ $registered_output == "$empty_summary"$'\n'"$(sed 's/^/Real budget: /' <<< "$all_reasons")" ]]
 [[ $(TEST_JOB_DIAGNOSTIC='Inbox import lock is held.' TEST_JOB_STATUS=0 "$ops_real/import.sh" 2>&1) == "$empty_summary" ]]
 timeout_notice=$(TEST_JOB_DIAGNOSTIC='Inbox import lock is held.' TEST_JOB_STATUS=124 "$ops_real/import.sh" 2>&1) && exit 1
 [[ $timeout_notice == "$empty_summary"$'\nReal budget: Inbox import lock is held.\n'\
-'Real budget: Import failed (exit 124). Check the settings, Docker and intake permissions.' ]]
+'Real budget: Import failed (exit 124). Check Docker and job time limits.' ]]
 chmod 755 "$BGFIN_REAL_ROOT/intake"
 if bad_intake=$("$ops_real/import.sh" 2>&1) ||
     [[ $bad_intake != 'Real budget: Check the intake directory ownership and permissions.' ]]; then

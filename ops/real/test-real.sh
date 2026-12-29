@@ -51,8 +51,10 @@ case "$1 $2" in
             *) exit 12 ;;
         esac ;;
     'run --rm')
+        [[ " $* " == *" --user $EUID:$(id -g) "* ]]
         if [[ " $* " == *' --network none '* ]]; then
-            [[ " $* " == *" --entrypoint node $fake_image_id "* && " $* " != *' --mount '* && " $* " != *' --env '* ]]
+            [[ " $* " == *" --workdir / --entrypoint node $fake_image_id "* &&
+                " $* " != *' --mount '* && " $* " != *' --env '* ]]
             printf '%s\n' "${TEST_JOB_CAPABILITY:-supports-bank-csv}"
             exit 0
         fi
@@ -173,6 +175,14 @@ if old_image=$(TEST_JOB_CAPABILITY=missing-bank-csv "$ops_real/import.sh" 2>&1) 
     printf 'FAIL expected rebuild command for a job image without bank CSV support\n' >&2
     (( diagnostic_failures += 1 ))
 fi
+rebuild='docker --host unix:///var/run/docker.sock build --tag bgfin-job:real -f ops/docker/Dockerfile.job .'
+unreadable_image='The job image is not readable by your user. Rebuild it:'
+if bad_image=$(TEST_JOB_CAPABILITY=unreadable-app "$ops_real/import.sh" 2>&1) ||
+    [[ $bad_image != "Real budget: $unreadable_image"$'\n'"$rebuild" ]] ||
+    [[ $(grep -c '^mounted-job$' "$TEST_ROOT/docker-calls" || :) != "$mounted_runs" ]]; then
+    printf 'FAIL expected unreadable image diagnostic before a mounted import\n' >&2
+    (( diagnostic_failures += 1 ))
+fi
 
 check_failure_reason() {
     local stderr=$1 reason=$2 output
@@ -204,6 +214,13 @@ waiting_before=$(stat -c '%i:%s:%y' -- "${waiting[@]}")
 check_failure_reason 'Inbox import lock is held. FAKE_PRIVATE extra data' "$generic"
 check_failure_reason 'Check the FAKE_PRIVATE directory ownership and permissions.' "$generic"
 check_failure_reason 'Error reading FAKE_PRIVATE example.csv' "$generic"
+check_failure_reason 'Error: Cannot read package config /app/package.json: permission denied.' \
+    "$unreadable_image"$'\n'"$rebuild"
+check_failure_reason 'Error [ERR_INVALID_PACKAGE_CONFIG]: Cannot read package config /app/private/package.json: EACCES.' \
+    "$unreadable_image"$'\n'"$rebuild"
+check_failure_reason "Error: EACCES: permission denied, open '/app/dist/src/example.js'" \
+    "$unreadable_image"$'\n'"$rebuild"
+check_failure_reason "Error: EACCES: permission denied, open '/intake/private-file'" "$generic"
 [[ $(stat -c '%i:%s:%y' -- "${waiting[@]}") == "$waiting_before" &&
     ! -e $BGFIN_REAL_ROOT/intake/inbox/.processing ]]
 rm -- "${waiting[@]}"
@@ -212,7 +229,11 @@ check_failure_reason 'FAKE_PRIVATE: Starting balance is ambiguous. Keep one stan
 empty_summary='files=0 duplicates=0 added=0 updated=0 skipped=0 stale=0'
 all_reasons=$(jq -r '.failures[], .stages[]' "$repo/src/import-diagnostics.json")
 if registered_output=$(TEST_JOB_DIAGNOSTIC="$all_reasons" "$ops_real/import.sh" 2>&1); then exit 1; fi
-[[ $registered_output == "$empty_summary"$'\n'"$(sed 's/^/Real budget: /' <<< "$all_reasons")" ]]
+expected_reasons=$(awk -v unreadable="$unreadable_image" -v rebuild="$rebuild" '
+    { print "Real budget: " $0 }
+    $0 == unreadable { print rebuild }
+' <<< "$all_reasons")
+[[ $registered_output == "$empty_summary"$'\n'"$expected_reasons" ]]
 [[ $(TEST_JOB_DIAGNOSTIC='Inbox import lock is held.' TEST_JOB_STATUS=0 "$ops_real/import.sh" 2>&1) == "$empty_summary" ]]
 timeout_notice=$(TEST_JOB_DIAGNOSTIC='Inbox import lock is held.' TEST_JOB_STATUS=124 "$ops_real/import.sh" 2>&1) && exit 1
 [[ $timeout_notice == "$empty_summary"$'\nReal budget: Inbox import lock is held.\n'\

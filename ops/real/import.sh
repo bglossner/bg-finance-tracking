@@ -55,10 +55,12 @@ fi
 
 registry=$repo/src/import-diagnostics.json
 known_reasons=$(jq -er '[.failures[], .stages[]] | join("\n")' "$registry" 2>/dev/null) &&
-    fallback_reasons=$(jq -er '.stages | .jobStartup, .transport' "$registry" 2>/dev/null) ||
+    fallback_reasons=$(jq -er '.stages | .jobStartup, .transport' "$registry" 2>/dev/null) &&
+    unreadable_image=$(jq -er '.failures.unreadableImage' "$registry" 2>/dev/null) ||
     fail 'Cannot read the import diagnostics registry. Check the checkout.'
 job_startup=${fallback_reasons%%$'\n'*}
 job_transport=${fallback_reasons#*$'\n'}
+rebuild_job='docker --host unix:///var/run/docker.sock build --tag bgfin-job:real -f ops/docker/Dockerfile.job .'
 
 find_server
 [[ -n $server_id ]] || fail 'Run setup.sh to start the real Actual server.'
@@ -70,21 +72,33 @@ check_server_data
 job_image_id=$("${local_docker[@]}" image inspect --format '{{.Id}}' "$job_image" 2>/dev/null) &&
     [[ $job_image_id =~ ^sha256:[0-9a-f]{64}$ ]] ||
     fail 'Cannot inspect the job image. Check Docker and the local job image.'
+job_user="$EUID:$(id -g)"
 
-# Check the CLI option declaration before giving the job credentials, mounts or network.
+# Probe as the import user, outside the application package scope so Node can
+# report inaccessible files even when it could not start the normal entry point.
 # Some old CLIs ignore unknown flags, so their exit status alone cannot establish support.
 capability=$(timeout -k 5s 30s "${local_docker[@]}" run --rm --pull never --network none --log-driver none \
-    --user "$EUID:$(id -g)" --entrypoint node "$job_image_id" -e '
-        const { existsSync, readFileSync } = require("node:fs");
-        const cli = "dist/src/inbox-cli.js";
+    --user "$job_user" --workdir / --entrypoint node "$job_image_id" -e '
+        const { accessSync, constants, readFileSync } = require("node:fs");
+        const cli = "/app/dist/src/inbox-cli.js";
         const option = /["\x27]qfx-or-bank-csv["\x27]\s*:/;
-        const supported = existsSync(cli) && option.test(readFileSync(cli, "utf8"));
-        process.stdout.write(supported ? "supports-bank-csv" : "missing-bank-csv");
+        try {
+            accessSync("/app/package.json", constants.R_OK);
+            const supported = option.test(readFileSync(cli, "utf8"));
+            process.stdout.write(supported ? "supports-bank-csv" : "missing-bank-csv");
+        } catch (error) {
+            if (error.code === "EACCES" || error.code === "EPERM")
+                process.stdout.write("unreadable-app");
+            else if (error.code === "ENOENT" && error.path === cli)
+                process.stdout.write("missing-bank-csv");
+            else throw error;
+        }
     ' 2>/dev/null) || fail 'Could not check bank CSV support in the job image. Check Docker and the local job image.'
 case "$capability" in
     supports-bank-csv) ;;
     missing-bank-csv)
-        fail $'Rebuild the job image to enable bank CSV imports.\ndocker --host unix:///var/run/docker.sock build --tag bgfin-job:real -f ops/docker/Dockerfile.job .' ;;
+        fail $'Rebuild the job image to enable bank CSV imports.\n'"$rebuild_job" ;;
+    unreadable-app) fail "$unreadable_image"$'\n'"$rebuild_job" ;;
     *) fail 'Could not check bank CSV support in the job image. Check Docker and the local job image.' ;;
 esac
 
@@ -97,7 +111,7 @@ run_container() (
         docker_env+=(--env "$key")
     done
     exec timeout -k 10s 12m "${local_docker[@]}" run --rm --pull never --log-driver none \
-        --network "$network" --user "$EUID:$(id -g)" "${docker_env[@]}" \
+        --network "$network" --user "$job_user" "${docker_env[@]}" \
         --env BGFIN_DATA_DIR=/intake --env BGFIN_ACCOUNTS_FILE=/config/accounts.json \
         --mount "type=bind,source=$BGFIN_DATA_DIR,target=/intake" \
         --mount "type=bind,source=$BGFIN_ACCOUNTS_FILE,target=/config/accounts.json,readonly" \
@@ -109,7 +123,8 @@ status=0
 # scheduled runs retain the alias, status and date without the amount.
 local_balances=0
 if [[ -t 1 ]]; then local_balances=1; fi
-output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balances" -v known_reasons="$known_reasons" '
+output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balances" -v known_reasons="$known_reasons" \
+    -v unreadable_image="$unreadable_image" -v rebuild_job="$rebuild_job" '
     BEGIN {
         entries = split(known_reasons, messages, "\n")
         for (i = 1; i <= entries; i++) known[messages[i]] = 1
@@ -132,6 +147,12 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
     /^[A-Za-z0-9_-]+: to rebase, use --set-starting-balance [A-Za-z0-9_-]+ with a fresh statement containing a balance\.$/ {
         if ($1 == $6 ":") print
     }
+    # The Node loader can fail before the CLI is able to load the diagnostics registry.
+    /^Error( \[[A-Z0-9_]+\])?: Cannot read package config \/app\/.*: .*(permission denied|EACCES|EPERM)/ ||
+    /^Error: (EACCES|EPERM): [^,]+, (open|stat|lstat|scandir|access) [\047"]\/app(\/|[\047"])/ {
+        remember(unreadable_image)
+        next
+    }
     {
         if ($0 in known) remember($0)
         else {
@@ -143,7 +164,10 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
     END {
         printf "files=%.0f duplicates=%.0f added=%.0f updated=%.0f skipped=%.0f stale=%.0f\n",
             files, duplicates, added, updated, skipped, stale
-        for (i = 1; i <= count; i++) print "Real budget: " reasons[i]
+        for (i = 1; i <= count; i++) {
+            print "Real budget: " reasons[i]
+            if (reasons[i] == unreadable_image) print rebuild_job
+        }
     }') || status=$?
 summary=${output%%$'\nReal budget: '*}
 printf '%s\n' "$summary"

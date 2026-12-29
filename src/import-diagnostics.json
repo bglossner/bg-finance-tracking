@@ -1,5 +1,6 @@
 {
   "failures": {
+    "unreadableImage": "The job image is not readable by your user. Rebuild it:",
     "usage": "Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]",
     "readAccounts": "Cannot read accounts configuration. Set BGFIN_ACCOUNTS_FILE or create config/accounts.json.",
     "invalidAccounts": "Invalid accounts configuration. Expected aliases with actualAccount, last4, filename, an optional supported bank and an optional BofA family (deposit or card).",

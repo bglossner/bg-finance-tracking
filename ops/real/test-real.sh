@@ -16,6 +16,7 @@ set -euo pipefail
 [[ $1 == --host && $2 == unix:///var/run/docker.sock ]]
 shift 2
 printf '%s\n' "$1" >> "$TEST_ROOT/docker-calls"
+fake_image_id=sha256:0000000000000000000000000000000000000000000000000000000000000000
 case "$1 $2" in
     'compose -p')
         [[ $3 == bgfin-real ]]
@@ -34,6 +35,9 @@ case "$1 $2" in
     'network ls') ;;
     'image ls') [[ $5 == reference=bgfin-job:real ]]
         if [[ -e $TEST_ROOT/image ]]; then printf 'fake-image-id\n'; fi ;;
+    'image inspect')
+        [[ ${*:3} == '--format {{.Id}} bgfin-job:real' ]]
+        printf '%s\n' "$fake_image_id" ;;
     'build --tag') [[ $3 == bgfin-job:real ]]; : > "$TEST_ROOT/image" ;;
     'container inspect')
         case "$4" in
@@ -47,12 +51,22 @@ case "$1 $2" in
             *) exit 12 ;;
         esac ;;
     'run --rm')
+        if [[ " $* " == *' --network none '* ]]; then
+            [[ " $* " == *" --entrypoint node $fake_image_id "* && " $* " != *' --mount '* && " $* " != *' --env '* ]]
+            printf '%s\n' "${TEST_JOB_CAPABILITY:-supports-bank-csv}"
+            exit 0
+        fi
+        printf 'mounted-job\n' >> "$TEST_ROOT/docker-calls"
         [[ " $* " == *' --network bgfin-real_default '* && " $* " == *' --log-driver none '* ]]
         [[ " $* " == *"source=$BGFIN_REAL_ROOT/intake,target=/intake "* ]]
         [[ " $* " == *"source=$BGFIN_REAL_ROOT/config/accounts.json,target=/config/accounts.json,readonly "* ]]
-        [[ " $* " == *'bgfin-job:real -k 10s 10m node dist/src/inbox-cli.js --qfx-or-bank-csv '* ]]
+        [[ " $* " == *"$fake_image_id -k 10s 10m node dist/src/inbox-cli.js --qfx-or-bank-csv "* ]]
         [[ " $* " == *' --env ACTUAL_SERVER_PASSWORD '* && " $* " != *'FAKE_PRIVATE'* ]]
         [[ $ACTUAL_SERVER_PASSWORD == 'FAKE_PRIVATE=$(touch INJECTION)' ]]
+        if [[ ${TEST_JOB_DIAGNOSTIC+x} ]]; then
+            printf '%s\n' "$TEST_JOB_DIAGNOSTIC" 'FAKE_PRIVATE raw diagnostic'
+            exit "${TEST_JOB_STATUS:-1}"
+        fi
         if [[ -n ${TEST_BALANCE_LINES-} ]]; then
             [[ ${@: -2} == '--set-starting-balance chase-checking' ]]
             if [[ -n ${TEST_REQUIRE_TTY-} ]]; then [[ " $* " == *' --tty '* ]]; fi
@@ -149,6 +163,54 @@ sed -i '/chase-card/s/checking-id/card-id/' "$accounts"
     refuse 'Import failed (exit 9)' env TEST_JOB_STATUS=9 "$ops_real/import.sh"
 )
 printf 'PASS literal settings and aggregate import output\n'
+
+diagnostic_failures=0
+mounted_runs=$(grep -c '^mounted-job$' "$TEST_ROOT/docker-calls" || :)
+if old_image=$(TEST_JOB_CAPABILITY=missing-bank-csv "$ops_real/import.sh" 2>&1) ||
+    [[ $old_image != $'Real budget: Rebuild the job image to enable bank CSV imports.\n'docker* || $old_image == *files=* ]] ||
+    ! grep -Fxq 'docker --host unix:///var/run/docker.sock build --tag bgfin-job:real -f ops/docker/Dockerfile.job .' <<< "$old_image" ||
+    [[ $(grep -c '^mounted-job$' "$TEST_ROOT/docker-calls" || :) != "$mounted_runs" ]]; then
+    printf 'FAIL expected rebuild command for a job image without bank CSV support\n' >&2
+    (( diagnostic_failures += 1 ))
+fi
+
+check_failure_reason() {
+    local stderr=$1 reason=$2 output
+    if output=$(TEST_JOB_DIAGNOSTIC="$stderr" "$ops_real/import.sh" 2>&1) ||
+        [[ $output != $'files=0 duplicates=0 added=0 updated=0 skipped=0 stale=0\n'"Real budget: $reason" ]]; then
+        printf 'FAIL expected fixed failure reason: %s\n%s\n' "$reason" "$output" >&2
+        (( diagnostic_failures += 1 ))
+    fi
+}
+
+for reason in 'Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]' \
+    'Set BGFIN_HISTORY_CUTOFF to a valid YYYY-MM-DD date (years 1000–9999).' 'Inbox import lock is held.'; do
+    check_failure_reason "$reason" "$reason"
+done
+for role in inbox 'alias folder' processing archive quarantine state; do
+    reason="Check the $role directory ownership and permissions."
+    check_failure_reason "$reason" "$reason"
+done
+generic='Import failed (exit 1). Check the settings, Docker and intake permissions.'
+check_failure_reason 'Inbox import lock is held. FAKE_PRIVATE extra data' "$generic"
+check_failure_reason 'Check the FAKE_PRIVATE directory ownership and permissions.' "$generic"
+check_failure_reason 'Error reading FAKE_PRIVATE example.csv' "$generic"
+check_failure_reason 'FAKE_PRIVATE: Starting balance is ambiguous. Keep one standalone opening transaction before retrying.' \
+    'Starting balance is ambiguous. Keep one standalone opening transaction before retrying.'
+empty_summary='files=0 duplicates=0 added=0 updated=0 skipped=0 stale=0'
+[[ $(TEST_JOB_DIAGNOSTIC='Inbox import lock is held.' TEST_JOB_STATUS=0 "$ops_real/import.sh" 2>&1) == "$empty_summary" ]]
+timeout_notice=$(TEST_JOB_DIAGNOSTIC='Inbox import lock is held.' TEST_JOB_STATUS=124 "$ops_real/import.sh" 2>&1) && exit 1
+[[ $timeout_notice == "$empty_summary"$'\nReal budget: Inbox import lock is held.\n'\
+'Real budget: Import failed (exit 124). Check the settings, Docker and intake permissions.' ]]
+chmod 755 "$BGFIN_REAL_ROOT/intake"
+if bad_intake=$("$ops_real/import.sh" 2>&1) ||
+    [[ $bad_intake != 'Real budget: Check the intake directory ownership and permissions.' ]]; then
+    printf 'FAIL expected a path-free intake permission diagnostic\n' >&2
+    (( diagnostic_failures += 1 ))
+fi
+chmod 700 "$BGFIN_REAL_ROOT/intake"
+(( diagnostic_failures == 0 ))
+printf 'PASS fixed intake failure reasons and stale-image diagnostics\n'
 
 refuse 'Unknown account alias for --set-starting-balance' "$ops_real/import.sh" --set-starting-balance unknown
 refuse 'Usage: import.sh' "$ops_real/import.sh" --set-starting-balance

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { lutimes, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lutimes, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -94,6 +94,75 @@ test('writes a fixed quarantine reason for an unexpected reader error message', 
   }), true);
   assert.deepEqual(await env.reasons(), ['Statement was rejected.\n']);
   assert.deepEqual(env.calls, []);
+});
+
+test('identifies an unsafe intake directory by its role', async t => {
+  for (const [path, role] of [
+    ['inbox', 'inbox'], ['inbox/.processing', 'processing'],
+    ['archive', 'archive'], ['quarantine', 'quarantine'], ['state', 'state'],
+  ]) {
+    await t.test(role, async subtest => {
+      const env = await setup(subtest);
+      const directory = await privateDirectory(join(env.dataRoot, path));
+      await chmod(directory, 0o755);
+      await assert.rejects(runInbox(env.options), { message: `Check the ${role} directory ownership and permissions.` });
+    });
+  }
+});
+
+test('reports folder roles for rejected alias access and claimed archive work', async t => {
+  const env = await setup(t);
+  const aliasFolder = await privateDirectory(join(env.inbox, 'checking'));
+  await env.drop('checking/statement.qfx', await fixture('checking-synthetic.qfx'));
+  for (const mode of [0o755, 0o500, 0o400]) {
+    await chmod(aliasFolder, mode);
+    env.warnings.length = 0;
+    assert.equal(await runInbox(env.options), false);
+    assert.ok(env.warnings.includes('Check the alias folder directory ownership and permissions.'));
+    assert.deepEqual(await env.pending(), []);
+  }
+
+  await chmod(aliasFolder, 0o700);
+  const archive = await privateDirectory(join(env.dataRoot, 'archive/checking'));
+  const annualArchive = await privateDirectory(join(archive, '2026'));
+  for (const mode of [0o500, 0o300]) {
+    await chmod(annualArchive, mode);
+    env.warnings.length = 0;
+    assert.equal(await runInbox(env.options), false);
+    assert.ok(env.warnings.includes('Check the archive directory ownership and permissions.'));
+    assert.deepEqual(await env.pending(), ['statement.qfx']);
+  }
+  assert.deepEqual(env.calls, []);
+});
+
+test('checks quarantine permissions before moving the file', async t => {
+  const env = await setup(t);
+  const quarantine = await privateDirectory(join(env.dataRoot, 'quarantine'));
+  await chmod(quarantine, 0o300);
+  await env.drop('unmatched.csv', 'synthetic csv');
+  assert.equal(await runInbox(env.options), false);
+  assert.ok(env.warnings.includes('Check the quarantine directory ownership and permissions.'));
+  assert.deepEqual(await env.pending(), ['unmatched.csv']);
+  await chmod(quarantine, 0o700);
+  assert.deepEqual(await env.reasons(), []);
+});
+
+test('keeps a later drop pending when an earlier claimed folder is read-only', async t => {
+  const env = await setup(t);
+  const earlier = await fixture('checking-synthetic.qfx');
+  const processing = await privateDirectory(join(env.inbox, '.processing'));
+  const claimed = await privateDirectory(join(processing, 'checking.abc123'));
+  await env.drop('.processing/checking.abc123/earlier.qfx', earlier);
+  await env.drop('checking-later.qfx', earlier.toString().replaceAll('20260101', '20260106'));
+  await chmod(claimed, 0o500);
+  try {
+    assert.equal(await runInbox(env.options), false);
+    assert.ok(env.warnings.includes('Check the processing directory ownership and permissions.'));
+    assert.deepEqual(await env.calls, []);
+    assert.deepEqual(await env.pending(), ['checking-later.qfx', 'earlier.qfx']);
+  } finally {
+    await chmod(claimed, 0o700);
+  }
 });
 
 test('QFX-only intake accepts uppercase QFX and quarantines other formats before parsing', async t => {

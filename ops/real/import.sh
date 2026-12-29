@@ -14,11 +14,11 @@ validate_real_root
 BGFIN_DATA_DIR=$real_root/intake
 BGFIN_ENV_FILE=$real_root/config/actual.env
 BGFIN_ACCOUNTS_FILE=$real_root/config/accounts.json
-private_dir "$real_root"
-private_dir "$real_root/config"
-private_dir "$BGFIN_DATA_DIR"
-private_file "$BGFIN_ENV_FILE"
-private_file "$BGFIN_ACCOUNTS_FILE"
+private_dir "$real_root" 'Check the budget root directory ownership and permissions.'
+private_dir "$real_root/config" 'Check the config directory ownership and permissions.'
+private_dir "$BGFIN_DATA_DIR" 'Check the intake directory ownership and permissions.'
+private_file "$BGFIN_ENV_FILE" 'Use a private regular file (0600) for config/actual.env.'
+private_file "$BGFIN_ACCOUNTS_FILE" 'Use a private regular file (0600) for config/accounts.json.'
 
 # Read literal settings once. Only these keys can reach Docker or the importer.
 declare -A settings=()
@@ -60,6 +60,27 @@ check_server_data
 [[ $(inspect_server '{{with index .NetworkSettings.Networks "bgfin-real_default"}}{{.NetworkID}}{{end}}') ]] ||
     fail 'The real Actual server must be on the real Docker network.'
 
+job_image_id=$("${local_docker[@]}" image inspect --format '{{.Id}}' "$job_image" 2>/dev/null) &&
+    [[ $job_image_id =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    fail 'Cannot inspect the job image. Check Docker and the local job image.'
+
+# Check the CLI option declaration before giving the job credentials, mounts or network.
+# Some old CLIs ignore unknown flags, so their exit status alone cannot establish support.
+capability=$(timeout -k 5s 30s "${local_docker[@]}" run --rm --pull never --network none --log-driver none \
+    --user "$EUID:$(id -g)" --entrypoint node "$job_image_id" -e '
+        const { existsSync, readFileSync } = require("node:fs");
+        const cli = "dist/src/inbox-cli.js";
+        const option = /["\x27]qfx-or-bank-csv["\x27]\s*:/;
+        const supported = existsSync(cli) && option.test(readFileSync(cli, "utf8"));
+        process.stdout.write(supported ? "supports-bank-csv" : "missing-bank-csv");
+    ' 2>/dev/null) || fail 'Could not check bank CSV support in the job image. Check Docker and the local job image.'
+case "$capability" in
+    supports-bank-csv) ;;
+    missing-bank-csv)
+        fail $'Rebuild the job image to enable bank CSV imports.\ndocker --host unix:///var/run/docker.sock build --tag bgfin-job:real -f ops/docker/Dockerfile.job .' ;;
+    *) fail 'Could not check bank CSV support in the job image. Check Docker and the local job image.' ;;
+esac
+
 run_container() (
     docker_env=()
     if [[ $local_balances == 1 ]]; then docker_env+=(--tty); fi
@@ -73,7 +94,7 @@ run_container() (
         --env BGFIN_DATA_DIR=/intake --env BGFIN_ACCOUNTS_FILE=/config/accounts.json \
         --mount "type=bind,source=$BGFIN_DATA_DIR,target=/intake" \
         --mount "type=bind,source=$BGFIN_ACCOUNTS_FILE,target=/config/accounts.json,readonly" \
-        --entrypoint timeout "$job_image" -k 10s 10m node dist/src/inbox-cli.js --qfx-or-bank-csv "$@"
+        --entrypoint timeout "$job_image_id" -k 10s 10m node dist/src/inbox-cli.js --qfx-or-bank-csv "$@"
 )
 
 status=0
@@ -82,6 +103,9 @@ status=0
 local_balances=0
 if [[ -t 1 ]]; then local_balances=1; fi
 output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balances" '
+    function remember(message) {
+        if (!seen[message]++) reasons[++count] = message
+    }
     { sub(/\r$/, "") }
     /^[A-Za-z0-9_-]+: [0-9]+ files processed \([0-9]+ duplicates\), [0-9]+ added, [0-9]+ updated, [0-9]+ skipped, latest posted: / {
         files += $2; duplicates += substr($5, 2); added += $7; updated += $9; skipped += $11
@@ -93,14 +117,45 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
     }
     /^[A-Za-z0-9_-]+: balance check: (matches|mismatch) as of [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ ||
     /^[A-Za-z0-9_-]+: balance check: skipped \((no valid LEDGERBAL|CSV has no statement balance)\)\.$/ ||
-    /^[A-Za-z0-9_-]+: skipped pending: [0-9]+$/ ||
+    /^[A-Za-z0-9_-]+: skipped pending: [0-9]+$/ { print }
     /^[A-Za-z0-9_-]+: Starting balance is ambiguous\. Keep one standalone opening transaction before retrying\.$/ ||
     /^[A-Za-z0-9_-]+: Actual supports opening dates from 1995-01-01 onward\.$/ ||
-    /^[A-Za-z0-9_-]+: starting balance was not set\. Drop a completed statement with a valid balance and retry\.$/ { print }
+    /^[A-Za-z0-9_-]+: starting balance was not set\. Drop a completed statement with a valid balance and retry\.$/ ||
+    /^[A-Za-z0-9_-]+: intake failed\. Check the budget connection and data directories before retrying\.$/ {
+        remember(substr($0, index($0, ": ") + 2))
+    }
     /^[A-Za-z0-9_-]+: to rebase, use --set-starting-balance [A-Za-z0-9_-]+ with a fresh statement containing a balance\.$/ {
         if ($1 == $6 ":") print
     }
-    END { printf "files=%.0f duplicates=%.0f added=%.0f updated=%.0f skipped=%.0f stale=%.0f\n",
-        files, duplicates, added, updated, skipped, stale }') || status=$?
-printf '%s\n' "$output"
-if (( status != 0 )); then fail "Import failed (exit $status). Check the settings, Docker and intake permissions."; fi
+    /^Check the (intake|inbox|alias folder|processing|archive|quarantine|state) directory ownership and permissions\.$/ ||
+    $0 == "Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]" ||
+    $0 == "Set BGFIN_HISTORY_CUTOFF to a valid YYYY-MM-DD date (years 1000–9999)." ||
+    $0 == "Set BGFIN_MIN_FILE_AGE_SECONDS to a nonnegative integer." ||
+    $0 == "Set BGFIN_STALE_DAYS to a nonnegative integer." ||
+    $0 == "Inbox import lock is held." ||
+    $0 == "Cannot acquire inbox import lock. Check that flock is installed." ||
+    $0 == "Invalid inbox lock record." ||
+    $0 == "Expected a private state file owned by the importer." ||
+    $0 == "Inbox directory could not be scanned. Check its ownership and permissions." ||
+    $0 == "A file could not be prepared and remains pending. Check file permissions and statement parser availability." ||
+    $0 == "Cannot read accounts configuration. Set BGFIN_ACCOUNTS_FILE or create config/accounts.json." ||
+    $0 == "Invalid accounts configuration. Expected aliases with actualAccount, last4, filename, an optional supported bank and an optional BofA family (deposit or card)." ||
+    $0 == "Configure at least one alias using letters, digits, underscores or hyphens." ||
+    $0 == "An account destination changed. Use a separate intake data root." ||
+    $0 == "Inbox, archive and quarantine must be on the same filesystem." ||
+    $0 == "Inbox intake could not start. Check configuration and permissions." { remember($0) }
+    END {
+        printf "files=%.0f duplicates=%.0f added=%.0f updated=%.0f skipped=%.0f stale=%.0f\n",
+            files, duplicates, added, updated, skipped, stale
+        for (i = 1; i <= count; i++) print "Real budget: " reasons[i]
+    }') || status=$?
+summary=${output%%$'\nReal budget: '*}
+printf '%s\n' "$summary"
+if (( status != 0 )); then
+    if [[ $summary != "$output" ]]; then
+        printf '%s\n' "${output#"$summary"$'\n'}" >&2
+        # The inbox CLI exits 1 on a normal failure. Preserve transport and timeout errors too.
+        if (( status == 1 )); then exit 1; fi
+    fi
+    fail "Import failed (exit $status). Check the settings, Docker and intake permissions."
+fi

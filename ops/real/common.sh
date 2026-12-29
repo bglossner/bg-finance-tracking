@@ -36,15 +36,15 @@ validate_real_root() {
 }
 
 private_dir() {
-    local directory=$1
-    [[ -d $directory && ! -L $directory && $(stat -c '%u:%a' -- "$directory") == "$EUID:700" ]] ||
-        fail "Use an owner-only directory (0700) at $directory."
+    local directory=$1 message=${2:-"Use an owner-only directory (0700) at $1."}
+    [[ -d $directory && ! -L $directory && $(stat -c '%u:%a' -- "$directory" 2>/dev/null) == "$EUID:700" ]] ||
+        fail "$message"
 }
 
 private_file() {
-    local file=$1
-    [[ -f $file && ! -L $file && $(stat -c '%u:%a:%h' -- "$file") == "$EUID:600:1" ]] ||
-        fail "Use a private regular file (0600) at $file."
+    local file=$1 message=${2:-"Use a private regular file (0600) at $1."}
+    [[ -f $file && ! -L $file && $(stat -c '%u:%a:%h' -- "$file" 2>/dev/null) == "$EUID:600:1" ]] ||
+        fail "$message"
 }
 
 find_server() {

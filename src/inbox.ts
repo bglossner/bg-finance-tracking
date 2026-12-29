@@ -8,7 +8,8 @@ import { matchStatement, readStatement, statementExtension, statementHash, type 
 import { InvalidStatement, type StatementExtension } from './importers/source-adapter.js';
 import { nextExportWindow } from './state/export-window.js';
 import {
-  createDataRoot, isMissing, loadAccounts, privateDirectory, saveAccounts, syncDirectory, withIntakeLock, type AccountState,
+  createDataRoot, directoryAccessError, IntakeDirectoryError, isMissing, loadAccounts, privateDirectory,
+  requirePrivateDirectory, requireWritableDirectory, saveAccounts, syncDirectory, withIntakeLock, type AccountState,
 } from './state/intake-state.js';
 
 interface ImportOptions {
@@ -72,50 +73,59 @@ const safeAlias = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 
 const temporarySuffix = /\.(crdownload|part|download|tmp)$/i;
 
-async function claimInbox(inbox: string, processing: string, cutoff: number, warn: () => void, alias?: string): Promise<void> {
-  const directory = await open(inbox, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+async function claimInbox(inbox: string, processing: string, cutoff: number, warn: (error: unknown) => void, alias?: string): Promise<void> {
+  const role = alias === undefined ? 'inbox' : 'alias folder';
+  const directory = await open(inbox, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(error => {
+    throw directoryAccessError(error, role);
+  });
   const source = `/proc/self/fd/${directory.fd}`;
   try {
-    const info = await directory.stat();
-    if (info.uid !== process.getuid?.() || (info.mode & 0o077)) throw new Error('Inbox directory is not private.');
+    requirePrivateDirectory(await directory.stat(), role);
     const canonical = await realpath(source);
     for (const name of (await readdir(source)).sort()) {
       if (name === '.processing' || temporarySuffix.test(name)) continue;
       const path = join(source, name);
       try {
-        const info = await lstat(path);
+        const info = await lstat(path).catch(error => { throw directoryAccessError(error, role); });
         if (info.isDirectory()) {
           if (alias === undefined && safeAlias.test(name)) await claimInbox(path, processing, cutoff, warn, name);
         } else if (info.mtimeMs <= cutoff) {
+          requirePrivateDirectory(await directory.stat(), role, true);
+          await requireWritableDirectory(processing, 'processing');
           // Claim before reading so an atomic producer drop with the same
           // basename can only replace the inbox entry, never the claimed file.
           if (await realpath(source) !== canonical) throw new Error('Inbox directory moved.');
-          const claimed = await mkdtemp(join(processing, `${alias ?? '_'}.`));
-          await syncDirectory(processing);
+          const claimed = await mkdtemp(join(processing, `${alias ?? '_'}.`)).catch(error => {
+            throw directoryAccessError(error, 'processing');
+          });
+          await syncDirectory(processing, 'processing');
           try {
             await rename(path, join(claimed, name));
           } catch (error) {
             await rmdir(claimed);
             throw error;
           }
-          await syncDirectory(claimed);
+          await syncDirectory(claimed, 'processing');
           await directory.sync();
         }
       } catch (error) {
-        if (!isMissing(error)) warn();
+        if (!isMissing(error)) warn(error);
       }
     }
+  } catch (error) {
+    throw directoryAccessError(error, role);
   } finally {
     await directory.close();
   }
 }
 
-async function* claimedFiles(processing: string, cutoff: number, warn: () => void): AsyncGenerator<Candidate> {
-  for (const name of (await readdir(processing)).sort()) {
+async function* claimedFiles(processing: string, cutoff: number, warn: (error: unknown) => void): AsyncGenerator<Candidate> {
+  const names = await readdir(processing).catch(error => { throw directoryAccessError(error, 'processing'); });
+  for (const name of names.sort()) {
     try {
       const route = /^(?:_|([a-zA-Z0-9][a-zA-Z0-9_-]*))\.[a-zA-Z0-9]{6}$/.exec(name);
       if (!route) throw new Error('Invalid claimed job directory.');
-      const directory = await privateDirectory(join(processing, name));
+      const directory = await privateDirectory(join(processing, name), 'processing');
       const files = await readdir(directory);
       if (!files.length) {
         await rmdir(directory);
@@ -125,13 +135,13 @@ async function* claimedFiles(processing: string, cutoff: number, warn: () => voi
       const path = join(directory, files[0]);
       const info = await lstat(path);
       if (info.mtimeMs <= cutoff) yield { path, info, alias: route[1] };
-    } catch {
-      warn();
+    } catch (error) {
+      warn(directoryAccessError(error, 'processing'));
     }
   }
 }
 
-async function destination(directory: string, candidate: Candidate, kind = ''): Promise<string> {
+async function destination(directory: string, candidate: Candidate, role: 'archive' | 'quarantine', kind = ''): Promise<string> {
   // A private tree and the intake lock exclude other importers. Bound the
   // preserved basename so even a maximum-length input leaves room for a reason.
   const name = [...basename(candidate.path)].slice(0, 45).join('');
@@ -139,32 +149,34 @@ async function destination(directory: string, candidate: Candidate, kind = ''): 
     const target = join(directory, `${randomUUID()}${kind}-${name}`);
     const available = await lstat(target).then(() => false, error => {
       if (isMissing(error)) return true;
-      throw error;
+      throw directoryAccessError(error, role);
     });
     if (available) return target;
   }
 }
 
-async function finishMove(candidate: Candidate, directory: string): Promise<void> {
-  await syncDirectory(directory);
+async function finishMove(candidate: Candidate, directory: string, role: 'archive' | 'quarantine'): Promise<void> {
+  await syncDirectory(directory, role);
   const claimed = dirname(candidate.path);
-  await syncDirectory(claimed);
-  await rmdir(claimed);
-  await syncDirectory(dirname(claimed));
+  await syncDirectory(claimed, 'processing');
+  await rmdir(claimed).catch(error => { throw directoryAccessError(error, 'processing'); });
+  await syncDirectory(dirname(claimed), 'processing');
 }
 
 async function move(candidate: Candidate, target: string): Promise<void> {
   if (!await unchanged(candidate)) throw new Error('Statement changed during intake.');
   await rename(candidate.path, target);
-  await finishMove(candidate, dirname(target));
+  await finishMove(candidate, dirname(target), 'archive');
 }
 
 const safeQuarantineReasons = new Set(quarantineReasons);
 
 async function quarantine(directory: string, candidate: Candidate, reason: string): Promise<void> {
-  const target = await destination(directory, candidate);
+  await requireWritableDirectory(dirname(candidate.path), 'processing');
+  await requireWritableDirectory(directory, 'quarantine');
+  const target = await destination(directory, candidate, 'quarantine');
   const note = `${target}.reason.txt`;
-  const explanation = await open(note, 'wx', 0o600);
+  const explanation = await open(note, 'wx', 0o600).catch(error => { throw directoryAccessError(error, 'quarantine'); });
   try {
     try {
       const safeReason = safeQuarantineReasons.has(reason) ? reason : 'Statement was rejected.';
@@ -179,7 +191,7 @@ async function quarantine(directory: string, candidate: Candidate, reason: strin
     await unlink(note);
     throw error;
   }
-  await finishMove(candidate, directory);
+  await finishMove(candidate, directory, 'quarantine');
 }
 
 function dates(rows: ImportRow[]) {
@@ -235,7 +247,7 @@ async function withAccounts<T>(options: ImportOptions, run: (
   }
   const now = options.now ?? new Date();
   const root = await createDataRoot(options.dataRoot, options.repository);
-  const state = await privateDirectory(join(root, 'state'));
+  const state = await privateDirectory(join(root, 'state'), 'state');
   return withIntakeLock(state, async () => {
     const accounts = await loadAccounts(state, options.warn);
     const identities = new Map([...options.routes].map(([alias, route]) => [alias,
@@ -320,10 +332,10 @@ export async function runSingleStatement(options: ImportOptions, job: RoutedStat
 export async function runInbox(options: Options): Promise<boolean> {
   return withAccounts(options, async ({ root, state, accounts: initialAccounts, identities, now }) => {
     let accounts = initialAccounts;
-    const inbox = await privateDirectory(join(root, 'inbox'));
-    const processing = await privateDirectory(join(inbox, '.processing'));
-    const archive = await privateDirectory(join(root, 'archive'));
-    const rejected = await privateDirectory(join(root, 'quarantine'));
+    const inbox = await privateDirectory(join(root, 'inbox'), 'inbox');
+    const processing = await privateDirectory(join(inbox, '.processing'), 'processing');
+    const archive = await privateDirectory(join(root, 'archive'), 'archive');
+    const rejected = await privateDirectory(join(root, 'quarantine'), 'quarantine');
     const intakeDevice = (await stat(processing)).dev;
     if ((await stat(archive)).dev !== intakeDevice || (await stat(rejected)).dev !== intakeDevice) {
       throw new Error('Inbox, archive and quarantine must be on the same filesystem.');
@@ -332,8 +344,9 @@ export async function runInbox(options: Options): Promise<boolean> {
     const blocked = new Set<string>();
     let success = true;
     let stateAvailable = true;
-    function scanFailed() {
-      options.warn('Inbox directory could not be scanned. Check its ownership and permissions.');
+    function scanFailed(error: unknown) {
+      options.warn(error instanceof IntakeDirectoryError ? error.message :
+        'Inbox directory could not be scanned. Check its ownership and permissions.');
       success = false;
     }
     const cutoff = now.getTime() - options.minimumAgeSeconds * 1000;
@@ -343,8 +356,9 @@ export async function runInbox(options: Options): Promise<boolean> {
         const job = await prepare(candidate, options, blocked);
         if (typeof job === 'string') await quarantine(rejected, candidate, job);
         else jobs.push(job);
-      } catch {
-        options.warn('A file could not be prepared and remains pending. Check file permissions and statement parser availability.');
+      } catch (error) {
+        options.warn(error instanceof IntakeDirectoryError ? error.message :
+          'A file could not be prepared and remains pending. Check file permissions and statement parser availability.');
         success = false;
       }
     }
@@ -374,9 +388,10 @@ export async function runInbox(options: Options): Promise<boolean> {
       for (const job of accountJobs) {
         try {
           if (!await unchanged(job)) throw new Error('Claimed file changed.');
+          await requireWritableDirectory(dirname(job.path), 'processing');
           const year = (job.latest ?? now.toISOString()).slice(0, 4);
-          const accountArchive = await privateDirectory(join(archive, alias));
-          const annualArchive = await privateDirectory(join(accountArchive, year));
+          const accountArchive = await privateDirectory(join(archive, alias), 'archive');
+          const annualArchive = await privateDirectory(join(accountArchive, year), 'archive', true);
           if ((await stat(annualArchive)).dev !== intakeDevice) throw new Error('Archive crosses filesystems.');
           const { result, duplicate } = await importJob(options, job, job === forced, accounts.get(alias), identities.get(alias)!, now,
             checkpoint => saveCheckpoint(state, accounts, alias, checkpoint).catch(async error => {
@@ -391,11 +406,12 @@ export async function runInbox(options: Options): Promise<boolean> {
           added += result.added;
           updated += result.updated;
           skipped += Math.max(0, job.rows.length - result.added - result.updated);
-          await move(job, await destination(annualArchive, job, duplicate ? '-duplicate' : ''));
+          await move(job, await destination(annualArchive, job, 'archive', duplicate ? '-duplicate' : ''));
           if (job.skippedPending !== undefined) skippedPending = (skippedPending ?? 0) + job.skippedPending;
           files++;
         } catch (error) {
-          options.warn(`${alias}: ${error instanceof StartingBalanceError ? error.message :
+          if (error instanceof IntakeDirectoryError) options.warn(error.message);
+          else options.warn(`${alias}: ${error instanceof StartingBalanceError ? error.message :
             'intake failed. Check the budget connection and data directories before retrying.'}`);
           success = false;
           break;

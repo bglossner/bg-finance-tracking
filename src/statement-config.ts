@@ -25,7 +25,7 @@ export async function statementSettings(env: NodeJS.ProcessEnv, routes: Options[
   const budgetIdentity = JSON.stringify([server.href.replace(/\/+$/, ''), config.syncId]);
   const repository = await realpath(fileURLToPath(new URL('../../', import.meta.url)));
   const importRows: Options['importRows'] = async (accountReference, rows, statement) => {
-    await privateDirectory(cache);
+    await privateDirectory(cache, 'state', true);
     return importIntoActual(await import('@actual-app/api'), { ...config, accountReference }, rows, statement);
   };
   return { dataRoot, cutoff, repository, routes, budgetIdentity, importRows };

@@ -776,9 +776,17 @@
   }
 
   function readCsrfToken(cookie) {
-    const tokens = new Set(cookie.split(";").map((part) => part.trim())
-      .filter((part) => part.startsWith("SOFI_CSRF_COOKIE="))
-      .map((part) => part.slice("SOFI_CSRF_COOKIE=".length)));
+    const tokens = new Set(
+        cookie
+        .split(";")
+        .map((part) => part.trim())
+        .filter(
+            (part) =>
+            part.startsWith("SOFI_CSRF_COOKIE=") ||
+            part.startsWith("SOFI_R_CSRF_TOKEN=")
+        )
+        .map((part) => part.slice(part.indexOf("=") + 1))
+    );
     if (tokens.size !== 1) throw new Error("SoFi did not supply a session token.");
     const [token] = tokens;
     if (!/^[\x21-\x7e]+$/.test(token)) throw new Error("SoFi did not supply a session token.");

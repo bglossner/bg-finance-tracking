@@ -1,0 +1,8 @@
+export BGFIN_REAL_ROOT="$HOME/.local/share/bg-finance-tracking/real"
+docker --host unix:///var/run/docker.sock run --rm --pull never \
+  --network bgfin-real_default --user "$(id -u):$(id -g)" \
+  --env-file "$BGFIN_REAL_ROOT/config/actual.env" \
+  --env BGFIN_DATA_DIR=/intake --env BGFIN_ACCOUNTS_FILE=/config/accounts.json \
+  --mount "type=bind,source=$BGFIN_REAL_ROOT/intake,target=/intake" \
+  --mount "type=bind,source=$BGFIN_REAL_ROOT/config/accounts.json,target=/config/accounts.json,readonly" \
+  --entrypoint node bgfin-job:real dist/src/inbox-cli.js --qfx-or-bank-csv

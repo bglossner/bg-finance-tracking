@@ -37,12 +37,17 @@ The acquisition research found that Chase documents approved, consented access f
 3. Choose the date range for each account, covering whole days. Use **Download CSV** or **Download all**. Check Downloads for `SoFi<last4>_Activity_<from>_<to>.csv` before selecting **Confirm file saved**. A valid header without rows displays **No transactions in this date range**.
 4. Add a private alias with `"bank": "sofi"` per account. Copy completed CSVs to the inbox, wait for the configured minimum file age, and run `ops/real/import.sh` in WSL. Check `skipped pending` and the latest posted balance result. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
+For an existing installation, replace the source in the same Tampermonkey entry
+with version `1.0.1` and save.
+
 The script reads the dashboard's Apollo state from a detached HTML document.
 The captured layout exposes no account-specific DOM attributes. It locates the
 inline head script by the `window.APOLLO_STATE` assignment and parses the JSON as
-text. The download uses the current `SOFI_CSRF_COOKIE` as a same-origin request
-header. IDs, cookie values and CSV data stay in memory until the selected file
-is handed to the browser. Only confirmed coverage dates are saved in local
+text. The download uses the current value from `SOFI_CSRF_COOKIE` or
+`SOFI_R_CSRF_TOKEN` as a same-origin request header. If the panel reports
+conflicting session tokens, sign in again and retry. IDs, cookie values and
+CSV data stay in memory until the selected file is handed to the browser.
+Only confirmed coverage dates are saved in local
 storage, indexed by an account hash.
 
 ## Install Bank of America in Tampermonkey

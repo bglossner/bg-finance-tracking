@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SoFi CSV downloads
 // @description  Download checking and savings activity from the signed-in SoFi dashboard.
-// @version      1.0.0
+// @version      1.0.1
 // @match        https://www.sofi.com/my/banking/accounts/
 // @grant        none
 // @noframes
@@ -13,6 +13,8 @@
   const exportPath = "/money-transactions-hist-service/api/public/v1/accounts/transactions/export";
   const apolloPrefix = /^\s*window\.APOLLO_STATE\s*=\s*/;
   const pathId = /^[A-Za-z0-9_-]+$/;
+  const csrfCookie = /^(?:SOFI_CSRF_COOKIE|SOFI_R_CSRF_TOKEN)=/;
+  const printableToken = /^[\x21-\x7e]+$/;
 
   function readAccounts(html) {
     const stateScripts = [...html.querySelectorAll("head script:not([src])")]
@@ -46,12 +48,12 @@
   }
 
   function readCsrfToken(cookie) {
-    const tokens = new Set(cookie.split(";").map((part) => part.trim())
-      .filter((part) => part.startsWith("SOFI_CSRF_COOKIE="))
-      .map((part) => part.slice("SOFI_CSRF_COOKIE=".length)));
-    if (tokens.size !== 1) throw new Error("SoFi did not supply a session token.");
+    const tokens = new Set(cookie.split(";").map((part) => part.trimStart())
+      .filter((part) => csrfCookie.test(part))
+      .map((part) => part.slice(part.indexOf("=") + 1)));
+    if (tokens.size > 1) throw new ConflictingSessionTokens("SoFi supplied conflicting session tokens.");
     const [token] = tokens;
-    if (!/^[\x21-\x7e]+$/.test(token)) throw new Error("SoFi did not supply a session token.");
+    if (!printableToken.test(token ?? "")) throw new Error("SoFi did not supply a session token.");
     return token;
   }
 
@@ -99,7 +101,7 @@
     },
     buildDownloadRequest(account, from, to, token) {
       if (account.family !== "deposit" || typeof account.id !== "string" || !pathId.test(account.id) ||
-          !validRange(from, to) || typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)) {
+          !validRange(from, to) || typeof token !== "string" || !printableToken.test(token)) {
         throw new Error("Invalid SoFi download request.");
       }
       const query = new URLSearchParams({ startDate: from, endDate: to });

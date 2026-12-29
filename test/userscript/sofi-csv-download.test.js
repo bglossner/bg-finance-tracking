@@ -63,10 +63,10 @@ test('handles malformed, absent and conflicting account state without echoing it
 
 test('uses a fresh cookie in the request header and the observed inclusive query and filename', () => {
   const document = { cookie: 'OTHER=synthetic-decoy; SOFI_CSRF_COOKIE=fake-csrf-v1' };
-  const { sofiAdapter, readCsrfToken } = load({ document });
+  const { sofiAdapter } = load({ document });
   const account = { id: 'fake-savings-id', family: 'deposit', last4: '0002' };
   assert.equal(sofiAdapter.getSessionToken(), 'fake-csrf-v1');
-  document.cookie = 'SOFI_CSRF_COOKIE=fake-csrf-v2==';
+  document.cookie = 'SOFI_R_CSRF_TOKEN=fake-csrf-v2==';
   const request = sofiAdapter.buildDownloadRequest(account, from, to, sofiAdapter.getSessionToken());
   const url = new URL(request.path, home);
   assert.equal(request.method, 'GET');
@@ -78,8 +78,40 @@ test('uses a fresh cookie in the request header and the observed inclusive query
   assert.equal(sofiAdapter.filename(account, from, to), 'SoFi0002_Activity_2026-01-01_2026-01-06.csv');
   assert.throws(() => sofiAdapter.buildDownloadRequest({ ...account, id: '../fake' }, from, to, 'fake-token'), /Invalid SoFi/);
   assert.throws(() => sofiAdapter.buildDownloadRequest(account, to, from, 'fake-token'), /Invalid SoFi/);
-  for (const cookie of ['SOFI_CSRF_COOKIE_OTHER=decoy', 'SOFI_CSRF_COOKIE=', 'SOFI_CSRF_COOKIE=first; SOFI_CSRF_COOKIE=second']) {
-    assert.throws(() => readCsrfToken(cookie), /did not supply a session token/);
+});
+
+test('accepts either exact cookie name and matching values with embedded equals signs', () => {
+  const { readCsrfToken } = load();
+  for (const cookie of [
+    'SOFI_CSRF_COOKIE=synthetic=token==',
+    'SOFI_R_CSRF_TOKEN=synthetic=token==',
+    'OTHER=decoy; SOFI_CSRF_COOKIE=synthetic=token==; SOFI_R_CSRF_TOKEN=synthetic=token==',
+    'SOFI_CSRF_COOKIE=synthetic=token==; SOFI_R_CSRF_TOKEN_OTHER=decoy',
+  ]) assert.equal(readCsrfToken(cookie), 'synthetic=token==');
+});
+
+test('rejects conflicting cookie values with a fixed message', () => {
+  const { readCsrfToken } = load();
+  for (const cookie of [
+    'SOFI_CSRF_COOKIE=first; SOFI_R_CSRF_TOKEN=second',
+    'SOFI_R_CSRF_TOKEN=first; SOFI_CSRF_COOKIE=second',
+    'SOFI_CSRF_COOKIE=first; SOFI_CSRF_COOKIE=second',
+    'SOFI_CSRF_COOKIE=; SOFI_R_CSRF_TOKEN=second',
+    'SOFI_CSRF_COOKIE=first ; SOFI_R_CSRF_TOKEN=first',
+  ]) {
+    assert.throws(() => readCsrfToken(cookie), /^Error: SoFi supplied conflicting session tokens\.$/);
+  }
+});
+
+test('rejects missing and malformed cookies', () => {
+  const { readCsrfToken } = load();
+  for (const cookie of [
+    '', 'OTHER=decoy', 'SOFI_CSRF_COOKIE_OTHER=decoy; SOFI_R_CSRF_TOKEN_MORE=decoy',
+    'SOFI_R_CSRF_TOKEN', 'SOFI_CSRF_COOKIE=', 'SOFI_R_CSRF_TOKEN=',
+    'SOFI_R_CSRF_TOKEN= fake', 'SOFI_R_CSRF_TOKEN=fake spacing', 'SOFI_R_CSRF_TOKEN=fake ',
+    'SOFI_CSRF_COOKIE=fake\t', 'SOFI_CSRF_COOKIE=fake\n', 'SOFI_CSRF_COOKIE=faké',
+  ]) {
+    assert.throws(() => readCsrfToken(cookie), /^Error: SoFi did not supply a session token\.$/);
   }
 });
 
@@ -107,6 +139,7 @@ test('decodes the exact SoFi download as UTF-8 and rejects invalid bytes', async
 
 test('limits metadata and the browser entry point to the captured top-level HTTPS dashboard', () => {
   const metadata = generated.slice(0, generated.indexOf('// ==/UserScript=='));
+  assert.match(metadata, /^\/\/ @version\s+1\.0\.1$/m);
   assert.deepEqual(metadata.match(/^\/\/ @(?:match|grant|noframes|connect|require).*$/gm), [
     '// @match        https://www.sofi.com/my/banking/accounts/', '// @grant        none', '// @noframes',
   ]);

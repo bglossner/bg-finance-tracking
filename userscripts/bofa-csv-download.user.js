@@ -539,6 +539,8 @@
     }
   }
 
+  class ConflictingSessionTokens extends Error {}
+
   function mountPanel(adapter) {
     const {
       id, label, origins, formats, delayMs = 700, retryOnRequestFailure = true, logDownloadErrors = false,
@@ -647,8 +649,10 @@
         let result;
         try {
           result = await getExport(row.account, from, to, visit);
-        } catch {
+        } catch (error) {
           if (isActive(visit)) {
+            if (error instanceof ConflictingSessionTokens)
+              return `${label} supplied conflicting session tokens. Sign in again and retry. No file was sent.`;
             if (logDownloadErrors) console.error("Statement download could not be retrieved or validated.");
             showDebug("An export attempt failed.");
           }

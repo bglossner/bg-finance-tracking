@@ -53,7 +53,7 @@ storage, indexed by an account hash.
 4. Configure a private `"bank": "bofa"` alias for each account with the matching `deposit` or `card` family. Drop completed files into the inbox and run `ops/real/import.sh`. Check the balance result for deposits and reconcile cards manually. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
 For an existing installation, replace the source in the same Tampermonkey entry
-with version `1.1.1` and save. Confirmed dates carry forward.
+with version `1.1.2` and save. Confirmed dates carry forward.
 
 The script follows BofA deposit activity pages and writes completed postings
 and their running balances in the selected date range. It verifies newest-first
@@ -70,9 +70,15 @@ more than 40 pages. Use the bank's own CSV for dates outside that coverage.
 For a card, the script reads the closing dates from the bank's statement picker,
 requests each overlapping statement and current activity when applicable, and
 takes the rows posted within the selected dates. It checks the account suffix
-and closing month in historical download headers. A current-activity filename
-must identify itself as `Current` or `Current Transactions`. Identical postings
-repeated across two periods are included once. Use the bank's own exports
+and checks any period prefix in the filename. The current period may use
+`Current`, `Current Transaction`, or `Current Transactions`. A suffix-only
+filename gives no period information, so the script checks the suffix and each
+posting date against the selected statement's bounds. It preserves blank
+references and keeps the highest count of identical blank rows seen in either
+period. Use whole-day overlaps between downloads. If BofA splits distinct but
+identical blank-reference postings across the closing day, the merge can count
+too few. Compare that day with the bank's exports.
+Use the bank's own exports
 for dates through the oldest closing date, gaps between statement months,
 months with two closing dates, or when the script cannot verify a response.
 The panel keeps the prior date in those cases. [BofA formats and reconciliation](../README.md#bank-of-america)

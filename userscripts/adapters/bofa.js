@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bank of America CSV downloads
 // @description  Download posted Bank of America activity as CSV from the signed-in account overview.
-// @version      1.1.1
+// @version      1.1.2
 // @match        https://secure.bankofamerica.com/accounts-home/
 // @match        https://secure.bankofamerica.com/accounts-home/?*
 // @grant        none
@@ -54,7 +54,9 @@
     let current;
     for (const option of html.querySelectorAll("#select_transaction > option")) {
       const name = option.getAttribute("name");
-      const id = option.getAttribute("value");
+      const value = option.getAttribute("value");
+      if (!hasToken(value)) throw new Error("BofA statement periods are invalid.");
+      const id = new URLSearchParams(value).get("stx") ?? value;
       if (!hasToken(id) || ids.has(id)) throw new Error("BofA statement periods are invalid.");
       ids.add(id);
       if (name === "transaction_period" && !current) {
@@ -94,9 +96,11 @@
     const disposition = response.headers.get("Content-Disposition") ?? "";
     const match = /^attachment\s*;\s*filename\s*=\s*(?:"([^"]+)"|([^;\s]+))\s*$/i.exec(disposition);
     const filename = match?.[1] ?? match?.[2];
-    const mask = filename && /^([A-Za-z\d _-]+)_(\d{4})\.csv$/i.exec(filename);
+    const mask = filename && /^([A-Za-z\d _-]*)_(\d{4})\.csv$/i.exec(filename);
     if (!mask || mask[2] !== last4) return false;
-    if (!end) return /^current(?:[ _-]*transactions)?$/i.test(mask[1]);
+    // A suffix-only header cannot confirm the period. Check every row's date below.
+    if (!mask[1]) return true;
+    if (!end) return /^current(?:[ _-]*transactions?)?$/i.test(mask[1]);
     const month = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" })
       .format(new Date(`${end}T00:00:00Z`));
     return mask[1].replaceAll(" ", "").toLowerCase() === `${month}${end.slice(0, 4)}`.toLowerCase();
@@ -226,6 +230,7 @@
     label: "Bank of America",
     origins: [origin],
     formats: ["CSV"],
+    logDownloadErrors: true,
     isReadyPage(location) {
       return location.pathname === overviewPath;
     },
@@ -282,21 +287,23 @@
       });
       const periods = statementPeriods(readStatementPeriods(ctx.parseHtml(await details.text())), from, to);
       if (periods === null) return null;
-      const byReference = new Map();
+      const byId = new Map();
       for (const { id, start, end } of periods) {
         const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, id));
         if (!matchesCardFile(response, account.last4, end)) throw new Error("BofA card export has an unexpected account or period.");
         const text = await this.decodeResponse(await response.blob());
+        const cardId = bofaCardIds();
         for (const row of readBofaCsv(text, "card").rows) {
           if (row.postedDate < start || (end && row.postedDate > end))
             throw new Error("BofA card export has a posting outside its statement period.");
-          const seen = byReference.get(row.reference);
+          const id = await cardId(row);
+          const seen = byId.get(id);
           if (seen && (seen.postedDate !== row.postedDate || seen.payee !== row.payee || seen.amountMinor !== row.amountMinor))
             throw new Error("BofA card exports disagree on a reference number.");
-          if (!seen) byReference.set(row.reference, row);
+          if (!seen) byId.set(id, row);
         }
       }
-      const rows = [...byReference.values()].filter(({ postedDate }) => postedDate >= from && postedDate <= to)
+      const rows = [...byId.values()].filter(({ postedDate }) => postedDate >= from && postedDate <= to)
         .map(row => row.cells);
       return csvResponse(bofaCardColumns, rows);
     },

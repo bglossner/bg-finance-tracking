@@ -1,0 +1,99 @@
+# Import into the real budget
+
+Run these commands from the checkout on the WSL machine set up in
+[Windows setup](WINDOWS_SETUP.md).
+
+## Set up each account once
+
+Edit `$BGFIN_REAL_ROOT/config/accounts.json`. Add one alias for each open
+Actual account. Replace `XXXX`, `YYYY`, `ZZZZ` or `WWWW` in `last4` and
+`filename` with the account's four digits.
+
+```json
+{
+  "chase-checking": { "bank": "chase", "actualAccount": "<Chase Actual ID>", "last4": "XXXX", "filename": "ChaseXXXX_Activity*.[qQ][fF][xX]" },
+  "sofi-checking": { "bank": "sofi", "actualAccount": "<SoFi Actual ID>", "last4": "YYYY", "filename": "SoFiYYYY_Activity*.[cC][sS][vV]" },
+  "bofa-deposit": { "bank": "bofa", "family": "deposit", "actualAccount": "<BofA deposit Actual ID>", "last4": "ZZZZ", "filename": "BofAZZZZ_Activity*.[cC][sS][vV]" },
+  "bofa-card": { "bank": "bofa", "family": "card", "actualAccount": "<BofA card Actual ID>", "last4": "WWWW", "filename": "BofAWWWW_Activity*.[cC][sS][vV]" }
+}
+```
+
+- **Alias** is the folder name, such as `bofa-card`. Start it with a letter or digit. Use letters, digits, hyphens and underscores. Keep account details out of aliases.
+- **actualAccount** is the ID from the account URL in Actual, or its unique open account name. Use a different account for each alias.
+- **bank** selects the file format and defaults to `chase`. **family** checks whether a BofA CSV is a deposit or card export.
+- **last4** is the bank account's four-digit suffix. The importer checks it against Chase QFX. **filename** is the case-sensitive pattern for automatic routing. The bracketed letters accept either case in the extension.
+
+## Drop, import, check
+
+1. Use Chase **QFX**, SoFi **CSV**, or BofA **CSV**. Put a file directly in
+   `$BGFIN_REAL_ROOT/intake/inbox/` if its name matches the configured pattern.
+   Chase QFX can also route by account suffix when exactly one alias matches.
+   For bank-native CSVs and files with ambiguous names or suffixes, put the file
+   in `$BGFIN_REAL_ROOT/intake/inbox/<alias>/`. Create that directory with
+   `mkdir -m 700`. Chase QFX must still agree with the alias when it has an account ID.
+2. Copy with an extra `.part` suffix, such as `download.csv.part`. After copying,
+   rename it to its final name. Wait at least 10 seconds after the last write
+   unless `BGFIN_MIN_FILE_AGE_SECONDS` in `config/actual.env` sets another interval.
+3. In WSL, use the root from setup. Run the build line after pulling updates.
+
+   ```sh
+   export BGFIN_REAL_ROOT="$HOME/.local/share/bg-finance-tracking/real"
+   docker --host unix:///var/run/docker.sock build --tag bgfin-job:real -f ops/docker/Dockerfile.job .
+   ops/real/import.sh
+   ops/real/status.sh
+   ```
+
+For example, `files=1 duplicates=0 added=2 updated=0 skipped=0 stale=0` means
+one file finished and two transactions were added. A replay can add zero.
+Completed files go to `intake/archive/<alias>/YYYY/`. Rejected files go to
+`intake/quarantine/` with a `.reason.txt` file. A rejected file can leave
+`files=0` with a successful exit. Status counts regular files recursively,
+including temporary downloads, pending files and quarantine reason files.
+
+The `skipped` total counts rows that added or updated no transaction. SoFi reports
+rows without `Posted` status separately as `<alias>: skipped pending: N`.
+Include those dates in a later export after they post. A pending-only SoFi
+file or empty BofA file with no balance can archive without advancing the
+latest posted date.
+
+The first successful file with a valid balance sets the starting balance if
+there is no saved checkpoint. Look for `<alias>: balance check: matches as of YYYY-MM-DD`.
+A mismatch still imports the file. If a balance-free first import already
+created a checkpoint, or the starting balance needs correction, drop a fresh
+statement with a valid balance and run `ops/real/import.sh --set-starting-balance <alias>`.
+For BofA cards, enter or reconcile the opening balance in Actual. Their CSV has
+no statement balance. For BofA card rows without references, export whole days
+in overlapping files so identical same-day rows can be counted consistently.
+
+## Troubleshoot
+
+| Output or symptom | Fix |
+| --- | --- |
+| `Real budget: Set BGFIN_REAL_ROOT explicitly.` | Run the export above in the same WSL shell. |
+| `Real budget: BGFIN_REAL_ROOT must be an absolute path.` · `Cannot resolve BGFIN_REAL_ROOT.` · `BGFIN_REAL_ROOT cannot contain commas or line breaks.` · `BGFIN_REAL_ROOT must be outside /tmp.` · `Choose a dedicated directory outside the checkout.` · `BGFIN_REAL_ROOT must be outside every Git checkout.` · `Use a directory for BGFIN_REAL_ROOT, without a symlink at the root.` | Use the dedicated absolute directory from setup. The wrapper prefixes each message with `Real budget: `. |
+| `Real budget: Use an owner-only directory (0700) at <path>.` · `Real budget: Use a private regular file (0600) at <path>.` · `Real budget: Could not count files in <directory>.` | Use WSL-owned directories and give them mode `700`. Both config files must be owned by the importing user, regular files with one link and mode `600`. Make sure that user can read the dropped statements and can write into intake. |
+| `Real budget: Expected literal KEY=value lines in config/actual.env.` · `Unexpected setting in config/actual.env.` · `Duplicate setting in config/actual.env.` · `Set <key> in config/actual.env before importing.` · `config/actual.env must point to the real Actual server and Docker network.` | Compare the private file with [the env template](ops/real/actual.env.example). Use one literal value per approved key. Fill in the budget Sync ID and password. |
+| `Real budget: Set each last4 to four digits in a valid config/accounts.json.` · `Set each actualAccount in config/accounts.json before importing.` · `Use a different actualAccount for each alias in config/accounts.json.` | Correct the private mapping using the example above. |
+| `Real budget: Cannot query the local Docker daemon.` · `Run setup.sh to start the real Actual server.` · `Expected one Actual server in the real Compose project.` · `Cannot inspect the real Actual server.` · `The real Actual server belongs to a different data root.` · `The real Actual server must be on the real Docker network.` | Start local Docker and check access to its socket. Check status with the root from setup. Follow the [setup guide](WINDOWS_SETUP.md) if the server is absent or stopped. |
+| `Real budget: Drop-folder intake has no dry-run mode. See Real budget setup in README.md for single-file validation.` · `Usage: import.sh [--set-starting-balance ALIAS] (set BGFIN_REAL_ROOT).` · `Unknown account alias for --set-starting-balance.` | Run the wrapper with no arguments for a normal import. Use a configured alias for a reset. See the [single-file preview](README.md#real-budget-setup-glossner) for dry runs. |
+| `files=0`, file still waiting, no error | Check the WSL path. Finish the copy and remove any final `.part`, `.crdownload`, `.download` or `.tmp` suffix. Wait for the minimum age and check the WSL clock if the file's timestamp is in the future. Use the top-level inbox or one alias folder. Other directory names and deeper folders can be ignored. Leave the reserved `.processing` folder to the importer. |
+| `Real budget: Import failed (exit 125). Check the settings, Docker and intake permissions.` | Check Docker and rebuild the image. Docker can return 125 when the image is missing or the container cannot start. |
+| `Real budget: Import failed (exit <n>). Check the settings, Docker and intake permissions.` | The wrapper hides most container errors. Check for a stale image, invalid mapping (`bank`, `family`, alias or glob), invalid history date or age setting, wrong budget or Actual account, unreadable files, permissions or disk space. Keep inbox, archive and quarantine on one filesystem. Let an active import finish before retrying. A sync or write failure leaves pending files under `inbox/.processing/` and can defer later files for the same alias. Leave that folder in place for retry. If an account was retargeted, restore its mapping or use a separate intake root. |
+| `<alias>: starting balance was not set. Drop a completed statement with a valid balance and retry.` | Drop an eligible file with a dated balance for that alias. Check routing, file age and quarantine. |
+| `<alias>: Starting balance is ambiguous. Keep one standalone opening transaction before retrying.` · `<alias>: Actual supports opening dates from 1995-01-01 onward.` | Resolve duplicate, split or transfer opening entries in Actual, or use a supported opening date and history cutoff. Then retry. |
+
+Read quarantine reasons locally. The wrapper prints aggregate counts.
+
+| Message in `.reason.txt` | Fix |
+| --- | --- |
+| `Unmatched statement account.` · `Ambiguous statement account.` | Use the correct alias folder or fix the pattern and suffix. For CSV, check `bank` too. |
+| `Unknown account alias.` · `Statement has no account identifier. Supply --account explicitly.` · `Statement could not be routed.` | Use a configured alias folder for the drop-folder import. |
+| `Statement account conflicts with the selected alias.` · `Statement account conflicts with the filename match.` | Verify the QFX account and correct the alias or file placement. |
+| `Expected a single checking or card account in the statement.` · `Invalid statement account identifier.` | Download a fresh Chase QFX for a single checking or card account. |
+| `Unsupported file extension.` · `Unsupported file extension for the selected account bank.` | Use QFX for Chase and CSV for SoFi or BofA. An omitted `bank` makes CSV route as Chase or fail to match. An old image can also reject CSV. Set the bank, rebuild and copy the original export back into the correct inbox folder. |
+| `Symbolic links are not accepted.` · `Expected a standalone regular file.` | Copy the export as a new regular file. |
+| `Invalid Chase statement.` · `Unrecognized CSV headers.` · `Unrecognized BofA CSV headers.` · `BofA CSV layout conflicts with the configured account family.` | Re-export the expected file type for the account and check the alias's bank and family. |
+| `CSV has an unclosed quoted field.` · `CSV has an invalid field delimiter.` · `A CSV row has the wrong number of columns.` · `A BofA CSV row has the wrong number of columns.` · `SoFi CSV is not valid UTF-8.` · `BofA CSV is not valid UTF-8.` | Copy the complete original export again. If the original is malformed, download it again from the bank. |
+| `SoFi CSV has an invalid posting date.` · `SoFi CSV has a missing description or type.` · `SoFi CSV has an invalid transaction amount.` | Download a fresh SoFi activity CSV covering the same posted dates. |
+| `BofA CSV has an invalid date.` · `BofA CSV has an invalid amount.` · `BofA CSV has an amount outside the supported range.` · `BofA CSV has a missing description or payee.` · `BofA CSV has an invalid or duplicate reference number.` | Download a fresh BofA CSV. If the older image reports `BofA CSV has a missing, invalid or duplicate reference number.` for blank card references, rebuild and retry the original export. |
+| `BofA CSV has an invalid summary row.` · `BofA CSV has an unrecognized or repeated summary row.` · `BofA CSV has activity or a closing balance before its opening balance date.` · `BofA CSV summary does not match its transaction rows.` · `BofA CSV has an unexpected opening balance row.` · `BofA CSV has a transaction after the ending balance date.` | Download the original deposit export with its complete summary and transaction rows. |

@@ -90,7 +90,7 @@ test('mounts only on the signed-in BofA overview with no privileged userscript a
     `// @match        ${origin}/accounts-home/`, `// @match        ${origin}/accounts-home/?*`,
   ]);
   assert.match(generated, /^\/\/ @grant\s+none$/m);
-  assert.match(generated, /^\/\/ @version\s+1\.1\.1$/m);
+  assert.match(generated, /^\/\/ @version\s+1\.1\.2$/m);
   assert.match(generated, /^\/\/ @noframes$/m);
   assert.doesNotMatch(generated, /^\/\/ @connect\b/m);
   assert.deepEqual(Array.from(bofaAdapter.origins), [origin]);
@@ -363,10 +363,45 @@ test('rejects card responses from another account or month and validates dates b
   }, card, from, '2026-01-02');
   for (const response of [
     new Response(fixture('card')), cardResponse(fixture('card'), 'January2026_0005.csv'),
+    cardResponse(fixture('card'), '_0005.csv'),
     cardResponse(fixture('card'), 'December2025_0004.csv'),
   ]) await assert.rejects(fetchCard(response), /unexpected account or period/);
-  await assert.rejects(fetchCard(cardResponse(`${fixture('card')}01/07/2026,000000000000004,Imaginary wrong period,,1`)),
-    /posting outside its statement period/);
+  for (const filename of ['January2026_0004.csv', '_0004.csv']) {
+    await assert.rejects(fetchCard(cardResponse(`${fixture('card')}01/07/2026,000000000000004,Imaginary wrong period,,1`, filename)),
+      /posting outside its statement period/);
+  }
+});
+
+test('accepts query-string tokens and keeps blank reference occurrences when merging periods', async () => {
+  const { bofaAdapter, readStatementPeriods } = load();
+  const picker = html.replace('value="fake-close-jan"', 'value="stx=fake%2Bjan&extra=synthetic"');
+  const requested = [];
+  const context = { parseHtml, async request(spec) {
+    if (isDetails(spec)) return new Response(picker);
+    const id = new URL(spec.path, origin).searchParams.get('stx');
+    requested.push(id);
+    if (id === 'fake+jan') return cardResponse([
+      cardHeader, '01/03/2026,   ,Imaginary shared,Venue,-2.50', '01/03/2026,,Imaginary shared,Venue,-2.5',
+      '01/03/2026,1,Imaginary shared,Venue,-2.5',
+    ].join('\n'), '_0004.csv');
+    return cardResponse([
+      cardHeader, '1/3/2026,, Imaginary shared , Venue ,(2.50)', '01/03/2026,,Imaginary shared,Venue,-2.50',
+      '01/03/2026,,Imaginary shared,Venue,-2.50', '01/03/2026,,Imaginary shared,Other venue,-2.50',
+      '01/03/2026,1,Imaginary shared,Venue,-2.5',
+    ].join('\n'), 'Current_Transaction_0004.csv');
+  } };
+  const csv = await (await bofaAdapter.fetchDownload(context, card, from, to)).text();
+  assert.deepEqual(requested, ['fake+jan', 'fake-current']);
+  assert.deepEqual(csv.trimEnd().split('\r\n').slice(1), [
+    '"01/03/2026","   ","Imaginary shared","Venue","-2.50"',
+    '"01/03/2026","","Imaginary shared","Venue","-2.5"',
+    '"01/03/2026","1","Imaginary shared","Venue","-2.5"',
+    '"01/03/2026","","Imaginary shared","Venue","-2.50"',
+    '"01/03/2026","","Imaginary shared","Other venue","-2.50"',
+  ]);
+  assert.deepEqual({ ...bofaAdapter.validateResponse(csv, card, from, to) }, { ok: true });
+  assert.throws(() => readStatementPeriods(parseHtml(picker.replace('value="fake-current"', 'value="?stx=fake%2Bjan"'))),
+    /statement periods are invalid/);
 });
 
 test('rejects a historical attachment for current activity or conflicting cross-period references', async () => {
@@ -406,10 +441,11 @@ test('rejects invalid response bytes, payloads, family and dates, and recognizes
   const inspect = (csv, account = card) => ({ ...bofaAdapter.validateResponse(csv, account, from, to) });
   assert.deepEqual(inspect('\uFEFF' + fixture('deposit').replaceAll('\n', '\r\n'), deposit), { ok: true });
   assert.deepEqual(inspect(`${cardHeader}\r\n`), { ok: false, reason: 'no-transactions' });
+  assert.deepEqual(inspect(`${cardHeader}\n01/03/2026,   ,Imaginary blank reference,,2`), { ok: true });
   for (const body of [
     '', '<html>Imaginary login</html>', '{"error":"Imaginary expired session"}', fixture('deposit'),
     `${fixture('card')}01/07/2026,000000000000019,Imaginary outside range,,1`,
-    `${cardHeader}\n01/03/2026,,Imaginary missing reference,,2`,
+    `${cardHeader}\n01/03/2026,000,Imaginary invalid reference,,2`,
     `${cardHeader}\n01/03/2026,000000000000001,Imaginary invalid amount,,2.001`,
   ]) assert.deepEqual(inspect(body), { ok: false, reason: 'not-csv' });
   await assert.rejects(bofaAdapter.decodeResponse(new Blob([Uint8Array.of(0xff)])));

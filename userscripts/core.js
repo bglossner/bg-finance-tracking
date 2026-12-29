@@ -182,10 +182,8 @@
     return { ok: true };
   }
 
-  async function hashAccountKey(id, salt) {
-    const bytes = new TextEncoder().encode(`${salt}${id}`);
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  function hashAccountKey(id, salt) {
+    return sha256Hex(`${salt}${id}`);
   }
 
   function storagePrefix(id) {
@@ -281,7 +279,7 @@
 
   function mountPanel(adapter) {
     const {
-      id, label, origins, formats, delayMs = 700, retryOnRequestFailure = true,
+      id, label, origins, formats, delayMs = 700, retryOnRequestFailure = true, logDownloadErrors = false,
     } = adapter;
     const format = formats[0];
     const prefix = storagePrefix(id);
@@ -388,7 +386,10 @@
         try {
           result = await getExport(row.account, from, to, visit);
         } catch {
-          if (isActive(visit)) showDebug("An export attempt failed.");
+          if (isActive(visit)) {
+            if (logDownloadErrors) console.error("Statement download could not be retrieved or validated.");
+            showDebug("An export attempt failed.");
+          }
           if (attempt + 1 < attempts && isActive(visit)) await delay();
           continue;
         }
@@ -397,6 +398,7 @@
         try {
           downloadBlob(result.blob, adapter.filename(row.account, from, to));
         } catch {
+          if (logDownloadErrors) console.error("Statement file could not be saved.");
           return failure;
         }
         row.pendingEnd = to;

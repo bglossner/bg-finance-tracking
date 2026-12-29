@@ -1,11 +1,8 @@
 import { createHash } from 'node:crypto';
+import { fingerprintOccurrences } from './fingerprint-occurrences.js';
 
 export function fingerprintIds(bank: string) {
-  const occurrences = new Map<string, number>();
-  return (fields: readonly (string | number)[]): string => {
-    const key = createHash('sha256').update(JSON.stringify(fields)).digest('hex');
-    const index = (occurrences.get(key) ?? 0) + 1;
-    occurrences.set(key, index);
-    return `${bank}:${key}:${index}`;
-  };
+  const nextId = fingerprintOccurrences(bank);
+  return (fields: readonly (string | number)[]): string =>
+    nextId(createHash('sha256').update(JSON.stringify(fields)).digest('hex'));
 }

@@ -1,11 +1,11 @@
 import type { ImportRow } from '../actual.js';
-import { readBofaCsv } from './bofa-csv.js';
+import { bofaCardIds, readBofaCsv } from './bofa-csv.js';
 import { InvalidCsv } from './csv.js';
 import { fingerprintIds } from './fingerprint.js';
 import { runningStatementBalance, type BalanceRow } from './running-balance.js';
 import { InvalidStatement, type StatementReader } from './source-adapter.js';
 
-export const readBofaStatement: StatementReader<ImportRow> = (contents, _extension, family) => {
+export const readBofaStatement: StatementReader<ImportRow> = async (contents, _extension, family) => {
   let statement: ReturnType<typeof readBofaCsv>;
   try {
     statement = readBofaCsv(new TextDecoder('utf-8', { fatal: true }).decode(contents), family);
@@ -14,17 +14,23 @@ export const readBofaStatement: StatementReader<ImportRow> = (contents, _extensi
     if (error instanceof TypeError) throw new InvalidStatement('BofA CSV is not valid UTF-8.');
     throw error;
   }
-  const importedId = fingerprintIds('bofa:deposit');
+  const cardId = bofaCardIds();
+  const depositId = fingerprintIds('bofa:deposit');
   const balances = new Map<string, BalanceRow[]>();
   let latest: string | undefined;
-  const rows = statement.rows.map(({ postedDate, amountMinor, payee, reference, balanceMinor }) => {
-    if (reference !== undefined) return { postedDate, amountMinor, payee, imported_id: `bofa:card:${reference}` };
+  const rows: ImportRow[] = [];
+  for (const row of statement.rows) {
+    const { postedDate, amountMinor, payee, balanceMinor } = row;
+    if (row.reference !== undefined) {
+      rows.push({ postedDate, amountMinor, payee, imported_id: await cardId(row) });
+      continue;
+    }
     const sameDay = balances.get(postedDate) ?? [];
     sameDay.push({ amountMinor, balance: balanceMinor ?? '' });
     balances.set(postedDate, sameDay);
     if (!latest || latest < postedDate) latest = postedDate;
-    return { postedDate, amountMinor, payee, imported_id: importedId([postedDate, amountMinor, payee]) };
-  });
+    rows.push({ postedDate, amountMinor, payee, imported_id: depositId([postedDate, amountMinor, payee]) });
+  }
   const { ending, opening } = statement;
   const asOf = ending?.asOf ?? latest;
   const balance = ending && asOf ? { amountMinor: ending.amountMinor, asOf } :

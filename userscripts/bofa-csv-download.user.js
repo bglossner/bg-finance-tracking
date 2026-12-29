@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bank of America CSV downloads
 // @description  Download posted Bank of America activity as CSV from the signed-in account overview.
-// @version      1.1.1
+// @version      1.1.2
 // @match        https://secure.bankofamerica.com/accounts-home/
 // @match        https://secure.bankofamerica.com/accounts-home/?*
 // @grant        none
@@ -72,6 +72,13 @@
     });
   }
 
+  /** @param {string} text */
+  async function sha256Hex(text) {
+    const bytes = new TextEncoder().encode(text);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
   // @ts-check
 
   /** @param {string} value */
@@ -83,6 +90,18 @@
     return Number(match[1] === '-' ? -cents : cents);
   }
 
+  /** @param {string} namespace */
+  function fingerprintOccurrences(namespace) {
+    /** @type {Map<string, number>} */
+    const occurrences = new Map();
+    /** @param {string} hash */
+    return hash => {
+      const index = (occurrences.get(hash) ?? 0) + 1;
+      occurrences.set(hash, index);
+      return `${namespace}:${hash}:${index}`;
+    };
+  }
+
   // This module is shared by the importer and the BofA userscript.
 
   const bofaDepositColumns = ['date', 'description', 'amount', 'running bal.'];
@@ -90,6 +109,15 @@
 
   const bofaOpening = /^beginning balance(?: as of (.+))?$/i;
   const bofaEnding = /^ending balance(?: as of (.+))?$/i;
+
+  function bofaCardIds() {
+    const nextId = fingerprintOccurrences('bofa:card:row');
+    /** @param {{reference: string, postedDate: string, amountMinor: number, payee: string, address: string}} row */
+    return async ({ reference, postedDate, amountMinor, payee, address }) => {
+      if (reference) return `bofa:card:${reference}`;
+      return nextId(await sha256Hex(JSON.stringify([postedDate, amountMinor, payee, address])));
+    };
+  }
 
   function bofaIsoDate(value) {
     const match = /^(\d{1,2})\/(\d{1,2})\/([1-9]\d{3})$/.exec(value.trim());
@@ -110,12 +138,12 @@
       throw new InvalidCsv('BofA CSV has an invalid amount.');
     try {
       return toCents(number.replaceAll(',', ''));
-    } catch(e) {
-        console.error('Caught error', e);
+    } catch {
       throw new InvalidCsv('BofA CSV has an amount outside the supported range.');
     }
   }
 
+  /** @param {string[] | undefined} header @param {string[]} columns */
   function bofaColumnOrder(header, columns) {
     if (header?.length !== columns.length) return;
     const keys = header.map(key => key.trim().toLowerCase());
@@ -218,11 +246,14 @@
           throw new InvalidCsv('BofA CSV has a transaction after the ending balance date.');
         rows.push({ postedDate, payee, amountMinor, balanceMinor });
       } else {
-        const reference = cells[1].trim() || hashString(cells.join(''));
-        if (!/^\d+$/.test(reference) || /^0+$/.test(reference) || references.has(reference))
-          throw new InvalidCsv('BofA CSV has a missing, invalid or duplicate reference number.');
-        references.add(reference);
-        rows.push({ postedDate, payee, reference, amountMinor: bofaCents(cells[4]), cells });
+        const reference = cells[1].trim();
+        if (reference) {
+          if (!/^\d+$/.test(reference) || /^0+$/.test(reference) || references.has(reference))
+            throw new InvalidCsv('BofA CSV has an invalid or duplicate reference number.');
+          references.add(reference);
+        }
+        const address = cells[3].trim().replace(/\r\n?/g, '\n');
+        rows.push({ postedDate, payee, reference, address, amountMinor: bofaCents(cells[4]), cells });
       }
     }
     const opening = confirmBofaSummary(summary, rows, openingRow);
@@ -238,16 +269,6 @@
       value.toISOString().slice(0, 10) === date
     );
   }
-
-    function hashString(str) {
-    let hash = 0;
-
-    for (let i = 0; i < str.length; i++) {
-        hash = (hash * 31 + str.charCodeAt(i)) % Number.MAX_SAFE_INTEGER;
-    }
-
-    return hash;
-}
 
   function shiftDays(date, days) {
     const value = new Date(`${date}T00:00:00Z`);
@@ -423,10 +444,8 @@
     return { ok: true };
   }
 
-  async function hashAccountKey(id, salt) {
-    const bytes = new TextEncoder().encode(`${salt}${id}`);
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  function hashAccountKey(id, salt) {
+    return sha256Hex(`${salt}${id}`);
   }
 
   function storagePrefix(id) {
@@ -522,7 +541,7 @@
 
   function mountPanel(adapter) {
     const {
-      id, label, origins, formats, delayMs = 700, retryOnRequestFailure = true,
+      id, label, origins, formats, delayMs = 700, retryOnRequestFailure = true, logDownloadErrors = false,
     } = adapter;
     const format = formats[0];
     const prefix = storagePrefix(id);
@@ -628,9 +647,11 @@
         let result;
         try {
           result = await getExport(row.account, from, to, visit);
-        } catch(e) {
-            console.error('Caught error', e);
-          if (isActive(visit)) showDebug("An export attempt failed.");
+        } catch {
+          if (isActive(visit)) {
+            if (logDownloadErrors) console.error("Statement download could not be retrieved or validated.");
+            showDebug("An export attempt failed.");
+          }
           if (attempt + 1 < attempts && isActive(visit)) await delay();
           continue;
         }
@@ -638,8 +659,8 @@
         if (!result.ok) return validationMessage(result);
         try {
           downloadBlob(result.blob, adapter.filename(row.account, from, to));
-        } catch(e) {
-            console.error('Caught error', e);
+        } catch {
+          if (logDownloadErrors) console.error("Statement file could not be saved.");
           return failure;
         }
         row.pendingEnd = to;
@@ -940,7 +961,9 @@
     let current;
     for (const option of html.querySelectorAll("#select_transaction > option")) {
       const name = option.getAttribute("name");
-      const id = option.getAttribute("value");
+      const value = option.getAttribute("value");
+      if (!hasToken(value)) throw new Error("BofA statement periods are invalid.");
+      const id = new URLSearchParams(value).get("stx") ?? value;
       if (!hasToken(id) || ids.has(id)) throw new Error("BofA statement periods are invalid.");
       ids.add(id);
       if (name === "transaction_period" && !current) {
@@ -980,8 +1003,9 @@
     const disposition = response.headers.get("Content-Disposition") ?? "";
     const match = /^attachment\s*;\s*filename\s*=\s*(?:"([^"]+)"|([^;\s]+))\s*$/i.exec(disposition);
     const filename = match?.[1] ?? match?.[2];
-    const mask = filename && /^([A-Za-z\d _-]+)_(\d{4})\.csv$/i.exec(filename);
+    const mask = filename && /^([A-Za-z\d _-]*)_(\d{4})\.csv$/i.exec(filename);
     if (!mask || mask[2] !== last4) return false;
+    // A suffix-only header cannot confirm the period. Check every row's date below.
     if (!mask[1]) return true;
     if (!end) return /^current(?:[ _-]*transactions?)?$/i.test(mask[1]);
     const month = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" })
@@ -1113,6 +1137,7 @@
     label: "Bank of America",
     origins: [origin],
     formats: ["CSV"],
+    logDownloadErrors: true,
     isReadyPage(location) {
       return location.pathname === overviewPath;
     },
@@ -1169,22 +1194,23 @@
       });
       const periods = statementPeriods(readStatementPeriods(ctx.parseHtml(await details.text())), from, to);
       if (periods === null) return null;
-      const byReference = new Map();
+      const byId = new Map();
       for (const { id, start, end } of periods) {
-        const stxToken = new URLSearchParams(id).get('stx') ?? id;
-        const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, stxToken));
+        const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, id));
         if (!matchesCardFile(response, account.last4, end)) throw new Error("BofA card export has an unexpected account or period.");
         const text = await this.decodeResponse(await response.blob());
+        const cardId = bofaCardIds();
         for (const row of readBofaCsv(text, "card").rows) {
           if (row.postedDate < start || (end && row.postedDate > end))
             throw new Error("BofA card export has a posting outside its statement period.");
-          const seen = byReference.get(row.reference);
+          const id = await cardId(row);
+          const seen = byId.get(id);
           if (seen && (seen.postedDate !== row.postedDate || seen.payee !== row.payee || seen.amountMinor !== row.amountMinor))
             throw new Error("BofA card exports disagree on a reference number.");
-          if (!seen) byReference.set(row.reference, row);
+          if (!seen) byId.set(id, row);
         }
       }
-      const rows = [...byReference.values()].filter(({ postedDate }) => postedDate >= from && postedDate <= to)
+      const rows = [...byId.values()].filter(({ postedDate }) => postedDate >= from && postedDate <= to)
         .map(row => row.cells);
       return csvResponse(bofaCardColumns, rows);
     },

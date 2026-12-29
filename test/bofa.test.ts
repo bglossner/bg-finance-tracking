@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -75,10 +76,35 @@ test('preserves card signs and opaque reference digits, with no statement balanc
   ]);
 });
 
+test('assigns stable, distinct IDs to blank card references and preserves real ones', async () => {
+  const { rows, balance } = await parse([
+    cardHeader,
+    '1/3/2026,   , Imaginary ticket , Imaginary venue ,(2.50)',
+    '01/03/2026,1,Imaginary ticket,Imaginary venue,-2.50',
+    '01/03/2026,,Imaginary ticket,Imaginary venue,-2.5',
+    '01/03/2026,,Imaginary ticket,Imaginary other venue,-2.5',
+  ].join('\n'), 'card');
+  assert.equal(balance, undefined);
+  assert.equal(rows.length, 4);
+  const hash = createHash('sha256').update(JSON.stringify(['2026-01-03', -250, 'Imaginary ticket', 'Imaginary venue'])).digest('hex');
+  assert.equal(rows[0].imported_id, `bofa:card:row:${hash}:1`);
+  assert.equal(rows[1].imported_id, 'bofa:card:1');
+  assert.equal(rows[2].imported_id, rows[0].imported_id.replace(/:1$/, ':2'));
+  assert.match(rows[3].imported_id, /^bofa:card:row:[0-9a-f]{64}:1$/);
+  assert.notEqual(rows[3].imported_id, rows[0].imported_id);
+  const overlap = await parse([
+    cardHeader,
+    '01/03/2026,1,Imaginary ticket,Imaginary venue,-2.5',
+    '01/03/2026,,Imaginary ticket,Imaginary venue,-2.50',
+    '01/03/2026, ,Imaginary ticket,Imaginary venue,-2.5',
+  ].join('\n'), 'card');
+  assert.deepEqual(overlap.rows, [rows[1], rows[0], rows[2]]);
+});
+
 test('rejects malformed statements and unusable reference numbers with fixed messages', async () => {
   const card = await readFile(fixture('card'), 'utf8');
-  for (const bad of ['', '   ', '123e2', '=123', '000', ' 000000000000001 ']) {
-    await assert.rejects(parse(card.replace('000000000000002', bad)), /missing, invalid or duplicate reference number/);
+  for (const bad of ['123e2', '=123', '000', ' 000000000000001 ']) {
+    await assert.rejects(parse(card.replace('000000000000002', bad)), /invalid or duplicate reference number/);
   }
   const deposit = await readFile(fixture('deposit'), 'utf8');
   for (const body of [

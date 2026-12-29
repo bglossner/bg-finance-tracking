@@ -2,6 +2,8 @@
 
 A TypeScript importer for normalized transactions from downloaded statements.
 
+For day-to-day imports after setup, see [Import into the real budget](IMPORTS.md).
+
 Use Node.js 26.12.1 from `.nvmrc` and its bundled npm. On Linux, install Python 3.10+, `make`, and a C++20 toolchain for the API dependency’s native SQLite binding.
 On Amazon Linux 2 cloud desktops, run commands through mise, for example `mise exec node@26.12.1 -- npm ci`.
 
@@ -159,8 +161,12 @@ Card CSV has `Posted Date,Reference Number,Payee,Address,Amount`. The scrubbed
 sample has both signs, with more negatives than positives. The importer keeps
 the signs as supplied and expects purchases to be negative and payments and
 refunds positive. Confirm a known purchase and payment on the first signed-in
-export. Each card row uses `bofa:card:<reference>` and requires a nonzero
-digit string unique within the file. Card balances are checked manually. The
+export. Nonblank references must be nonzero digit strings unique within the file
+and keep the ID `bofa:card:<reference>`. Blank references use a SHA-256 hash of
+the normalized posted date, signed cents, payee and address, with a one-based
+occurrence number for identical blank rows. Export whole days in overlapping
+files so both files contain the same set of indistinguishable postings. Card
+balances are checked manually. The
 card CSV and statement picker expose no dated ledger balance, and the captured
 account overview's balance and deposit API balance fields do not establish one.
 

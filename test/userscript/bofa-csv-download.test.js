@@ -44,14 +44,25 @@ function completed(date, payee, amount, balance, transactionToken) {
   };
 }
 
-function activity(transactions, { next = null, day = '1', adx = deposit.id } = {}) {
+const accountSummary = (adx = deposit.id, last4 = deposit.last4) => ({
+  summary: { account: { identifier: { adx, formattedAccountNumber: `xxxx${last4}` } } },
+});
+
+function activity(transactions, { next = null, activityDate } = {}) {
   return {
     pagingRules: { pagingNextPageItemToken: next },
     payload: { depositActivity: {
-      summary: { account: { identifier: { adx, formattedAccountNumber: 'xxxx0003' } } },
+      ...accountSummary(),
       transactionList: { transactions },
-      formattedAttributes: { activityDate: { month: '01', day, year: '2026' } },
+      formattedAttributes: { activityDate },
     } },
+  };
+}
+
+function extendedActivity(transactions, { next = null, depositActivity } = {}) {
+  return {
+    pagingRules: { pagingNextPageItemToken: next },
+    payload: { extendedTransactions: { transactions }, depositActivity },
   };
 }
 
@@ -79,7 +90,7 @@ test('mounts only on the signed-in BofA overview with no privileged userscript a
     `// @match        ${origin}/accounts-home/`, `// @match        ${origin}/accounts-home/?*`,
   ]);
   assert.match(generated, /^\/\/ @grant\s+none$/m);
-  assert.match(generated, /^\/\/ @version\s+1\.1\.0$/m);
+  assert.match(generated, /^\/\/ @version\s+1\.1\.1$/m);
   assert.match(generated, /^\/\/ @noframes$/m);
   assert.doesNotMatch(generated, /^\/\/ @connect\b/m);
   assert.deepEqual(Array.from(bofaAdapter.origins), [origin]);
@@ -146,13 +157,16 @@ test('refuses uncovered and conflicting deposit activity', async () => {
   const { bofaAdapter } = load();
   const recent = completed('01/03/2026', 'Imaginary recent', 2, 3);
   const fetchActivity = payload => bofaAdapter.fetchDownload({ request: async () => Response.json(payload) }, deposit, from, to);
-  assert.equal(await fetchActivity(activity([recent], { day: '3' })), null);
+  assert.equal(await fetchActivity(activity([recent])), null);
   assert.deepEqual({ ...await fetchActivity({ ...activity([recent]), pagingRules: { unknownToken: 'fake-page' } }) }, { reason: 'invalid-activity' });
-  assert.deepEqual({ ...await fetchActivity(activity([], { adx: 'fake-unrelated' })) }, { reason: 'wrong-account' });
+  const wrongAccount = activity([]);
+  Object.assign(wrongAccount.payload.depositActivity, accountSummary('fake-unrelated'));
+  assert.deepEqual({ ...await fetchActivity(wrongAccount) }, { reason: 'wrong-account' });
   assert.deepEqual({ ...await fetchActivity(activity([{ ...recent, accountIdentifier: { adxid: 'fake-other' } }])) }, { reason: 'wrong-account' });
   assert.deepEqual({ ...await fetchActivity(activity([{ ...recent, accountIdentifier: undefined }])) }, { reason: 'wrong-account' });
   assert.deepEqual({ ...await fetchActivity(activity([{}])) }, { reason: 'invalid-activity' });
-  const response = await fetchActivity(activity([{ status: { value: 'Processing' } }]));
+  assert.equal(await fetchActivity(activity([{ status: { value: 'Processing' }, formattedPostedDate: '01/01/2026' }])), null);
+  const response = await fetchActivity(activity([completed('01/01/2026', 'Imaginary earlier posting', 1, 2)]));
   assert.deepEqual({ ...bofaAdapter.validateResponse(await response.text(), deposit, from, to) }, { ok: false, reason: 'no-transactions' });
 });
 
@@ -163,7 +177,7 @@ test('follows two or three pages and preserves posting order on the split start 
     completed('01/07/2026', 'Imaginary outside end', 1, 11, 'fake-transaction-after'),
     completed('01/04/2026', 'Imaginary newer posting', 2, 10),
     repeated,
-  ], { day: '2', next: 'fake-cursor-two' });
+  ], { next: 'fake-cursor-two' });
   const pending = { status: { value: 'Pending' }, preferredDescription: 'Imaginary in progress', transactionToken: 'fake-pending' };
   first.payload.depositActivity.transactionList.transactions.splice(1, 0, pending);
   const additional = completed('01/02/2026', 'Imaginary second start-day posting', 3, 9);
@@ -173,8 +187,9 @@ test('follows two or three pages and preserves posting order on the split start 
     preferredDescription: pending.preferredDescription, accountIdentifier: { adxid: deposit.id } };
   const older = completed('01/01/2026', 'Imaginary earlier posting', 2, 3);
   for (const pages of [
-    [first, activity([duplicate, duplicatePending, additional, sameDayTwin, older])],
-    [first, activity([duplicate, duplicatePending, additional], { day: '2', next: 'fake-cursor-three' }), activity([sameDayTwin, older], { next: '' })],
+    [first, extendedActivity([duplicate, duplicatePending, additional, sameDayTwin, older])],
+    [first, extendedActivity([duplicate, duplicatePending, additional], { next: 'fake-cursor-three' }),
+      extendedActivity([sameDayTwin, older], { next: '', depositActivity: accountSummary() })],
   ]) {
     const context = depositPages(pages);
     const response = await bofaAdapter.fetchDownload(context, deposit, from, to);
@@ -190,65 +205,76 @@ test('follows two or three pages and preserves posting order on the split start 
   }
 });
 
-test('stops early after crossing the start day and reads through the end of an unordered feed', async () => {
+test('stops after crossing the start day and declines dates out of order within or across pages', async () => {
   const { bofaAdapter } = load();
   const newer = completed('01/03/2026', 'Imaginary newer', 1, 3);
   const older = completed('01/01/2026', 'Imaginary older', 1, 2);
   const last = completed('01/02/2026', 'Imaginary in-range from the last page', 1, 3);
   const early = depositPages([
-    activity([newer], { day: '3', next: 'fake-cursor-two' }),
-    activity([older], { next: 'fake-cursor-unread' }),
+    activity([newer], { next: 'fake-cursor-two' }),
+    extendedActivity([older], { next: 'fake-cursor-unread' }),
   ]);
   assert.match(await (await bofaAdapter.fetchDownload(early, deposit, from, to)).text(), /Imaginary newer/);
   assert.equal(early.requests.length, 2);
-  const unordered = depositPages([
-    activity([older, newer], { next: 'fake-cursor-two' }), activity([last], { day: '2' }),
-  ]);
-  assert.match(await (await bofaAdapter.fetchDownload(unordered, deposit, from, to)).text(), /Imaginary in-range from the last page/);
-  assert.equal(unordered.requests.length, 2);
+  for (const pages of [
+    [activity([older, newer], { next: 'fake-cursor-two' })],
+    [activity([last], { next: 'fake-cursor-two' }), extendedActivity([newer, older])],
+    [activity([{ ...newer, transactionToken: 'fake-seen' }, last], { next: 'fake-cursor-two' }),
+      extendedActivity([{ ...newer, transactionToken: 'fake-seen' }, older])],
+  ]) {
+    const unordered = depositPages(pages);
+    assert.deepEqual({ ...await bofaAdapter.fetchDownload(unordered, deposit, from, to) }, { reason: 'activity-order' });
+    assert.equal(unordered.requests.length, pages.length);
+  }
 });
 
 test('declines when exhausted pages cannot reach the start or when page tokens repeat', async () => {
   const { bofaAdapter } = load();
   const newer = completed('01/05/2026', 'Imaginary first page', 1, 4);
   const older = completed('01/03/2026', 'Imaginary second page', 1, 3);
-  const first = activity([newer], { day: '5', next: 'fake-cursor-two' });
-  const uncovered = depositPages([first, activity([older], { day: '3' })]);
-  assert.equal(await bofaAdapter.fetchDownload(uncovered, deposit, from, to), null);
-  assert.equal(uncovered.requests.length, 2);
+  const first = activity([newer], { next: 'fake-cursor-two' });
+  for (const transactions of [[older], [completed('01/02/2026', 'Imaginary start-day posting', 1, 2)], []]) {
+    const uncovered = depositPages([first, extendedActivity(transactions)]);
+    assert.equal(await bofaAdapter.fetchDownload(uncovered, deposit, from, to), null);
+    assert.equal(uncovered.requests.length, 2);
+  }
   const loop = depositPages([
-    first, activity([older], { day: '3', next: 'fake-cursor-three' }),
-    activity([completed('01/01/2026', 'Imaginary earlier page', 1, 2)], { next: 'fake-cursor-two' }),
+    first, extendedActivity([older], { next: 'fake-cursor-three' }),
+    extendedActivity([completed('01/01/2026', 'Imaginary earlier page', 1, 2)], { next: 'fake-cursor-two' }),
   ]);
   assert.deepEqual({ ...await bofaAdapter.fetchDownload(loop, deposit, from, to) }, { reason: 'pagination-loop' });
   assert.equal(loop.requests.length, 3);
 });
 
-test('uses validated page date bounds and rejects a posting that precedes its page', async () => {
+test('ignores misleading activityDate values for both covered and exhausted ranges', async () => {
   const { bofaAdapter } = load();
-  const newer = completed('01/07/2026', 'Imaginary after the requested range', 1, 4);
+  const newer = completed('01/03/2026', 'Imaginary posting in range', 1, 4);
   const full = depositPages([
-    activity([newer], { day: '2', next: 'fake-cursor-two' }),
-    activity([], { day: '7' }),
+    activity([newer], { activityDate: { month: '01', day: '07', year: '2026' }, next: 'fake-cursor-two' }),
+    extendedActivity([completed('01/01/2026', 'Imaginary earlier posting', 1, 3)], {
+      depositActivity: { formattedAttributes: { activityDate: ['not-a-date'] } },
+    }),
   ]);
   const csv = await (await bofaAdapter.fetchDownload(full, deposit, from, to)).text();
-  assert.deepEqual({ ...bofaAdapter.validateResponse(csv, deposit, from, to) }, { ok: false, reason: 'no-transactions' });
-  const contradictory = depositPages([
-    activity([newer], { day: '7', next: 'fake-cursor-two' }),
-    activity([completed('01/02/2026', 'Imaginary posting before the page start', 1, 3)], { day: '3' }),
-  ]);
-  assert.deepEqual({ ...await bofaAdapter.fetchDownload(contradictory, deposit, from, to) }, { reason: 'invalid-activity' });
+  assert.match(csv, /Imaginary posting in range/);
+  assert.doesNotMatch(csv, /Imaginary earlier posting/);
+  const exhausted = depositPages([activity([newer], { activityDate: { month: '01', day: '01', year: '1900' } })]);
+  assert.equal(await bofaAdapter.fetchDownload(exhausted, deposit, from, to), null);
 });
 
 test('uses at most 40 pages and accepts coverage established on page 40', async () => {
   const { bofaAdapter } = load();
-  const pages = Array.from({ length: 40 }, (_, index) => activity([
+  const recent = index => [
     completed('01/03/2026', 'Imaginary recent posting', 1, 3, `fake-transaction-${index}`),
-  ], { day: '3', next: `fake-cursor-${index + 2}` }));
+  ];
+  const pages = [activity(recent(0), { next: 'fake-cursor-2' }), ...Array.from({ length: 39 }, (_, i) =>
+    extendedActivity(recent(i + 1), { next: `fake-cursor-${i + 3}` }))];
   const bounded = depositPages(pages);
   assert.deepEqual({ ...await bofaAdapter.fetchDownload(bounded, deposit, from, to) }, { reason: 'pagination-limit' });
   assert.equal(bounded.requests.length, 40);
-  pages[39] = activity([completed('01/02/2026', 'Imaginary start-day posting', 1, 2)], { day: '2' });
+  pages[39] = extendedActivity([
+    completed('01/02/2026', 'Imaginary start-day posting', 1, 2), completed('01/01/2026', 'Imaginary earlier posting', 1, 1),
+  ], { next: 'fake-cursor-unread' });
   const complete = depositPages(pages);
   const csv = await (await bofaAdapter.fetchDownload(complete, deposit, from, to)).text();
   assert.match(csv, /Imaginary start-day posting/);
@@ -258,20 +284,21 @@ test('uses at most 40 pages and accepts coverage established on page 40', async 
 test('rejects a mismatched account, conflicting transaction or malformed later page', async () => {
   const { bofaAdapter } = load();
   const transaction = completed('01/03/2026', 'Imaginary posting', 1, 3, 'fake-transaction-one');
-  const first = activity([transaction], { day: '3', next: 'fake-cursor-two' });
-  const wrongMask = activity([transaction]);
-  wrongMask.payload.depositActivity.summary.account.identifier.formattedAccountNumber = 'xxxx0004';
+  const first = activity([transaction], { next: 'fake-cursor-two' });
   for (const [later, reason] of [
-    [activity([], { adx: 'fake-other-account' }), 'wrong-account'],
-    [wrongMask, 'wrong-account'],
-    [activity([{ ...transaction, accountIdentifier: undefined }]), 'wrong-account'],
-    [activity([{ ...transaction, amount: { amount: 2 } }]), 'transaction-conflict'],
-    [activity([{ ...transaction, transactionToken: 'fake invalid token' }]), 'invalid-activity'],
-    [activity([], { next: 'fake invalid cursor' }), 'invalid-activity'],
-    [{ ...activity([]), pagingRules: { unknownToken: 'fake-cursor' } }, 'invalid-activity'],
-    [activity([{ status: { value: 'Completed' } }]), 'wrong-account'],
-    [activity([], { day: '99' }), 'invalid-activity'],
-    [activity([], { day: ['1'] }), 'invalid-activity'],
+    [extendedActivity([], { depositActivity: accountSummary('fake-other-account') }), 'wrong-account'],
+    [extendedActivity([transaction], { depositActivity: accountSummary(deposit.id, '0004') }), 'wrong-account'],
+    [extendedActivity([{ ...transaction, accountIdentifier: { adxid: 'fake-other-account' } }]), 'wrong-account'],
+    [extendedActivity([{ ...transaction, accountIdentifier: undefined }]), 'wrong-account'],
+    [extendedActivity([{ status: { value: 'Pending' } }]), 'wrong-account'],
+    [extendedActivity([{ ...transaction, amount: { amount: 2 } }]), 'transaction-conflict'],
+    [extendedActivity([{ ...transaction, transactionToken: 'fake invalid token' }]), 'invalid-activity'],
+    [extendedActivity([], { next: 'fake invalid cursor' }), 'invalid-activity'],
+    [{ ...extendedActivity([]), pagingRules: { unknownToken: 'fake-cursor' } }, 'invalid-activity'],
+    [{ ...extendedActivity([]), pagingRules: null }, 'invalid-activity'],
+    [extendedActivity({ transaction }), 'invalid-activity'],
+    [activity([transaction]), 'invalid-activity'],
+    [extendedActivity([{ ...transaction, formattedPostedDate: '02/30/2026' }]), 'invalid-activity'],
   ]) {
     const context = depositPages([first, later]);
     assert.deepEqual({ ...await bofaAdapter.fetchDownload(context, deposit, from, to) }, { reason });
@@ -283,7 +310,7 @@ test('keeps later-page transport errors eligible for retry', async () => {
   const { bofaAdapter } = load();
   let requests = 0;
   const context = { async request() {
-    if (++requests === 1) return Response.json(activity([], { day: '3', next: 'fake-cursor-two' }));
+    if (++requests === 1) return Response.json(activity([], { next: 'fake-cursor-two' }));
     return new Response(new ReadableStream({ start(controller) { controller.error(new Error('Synthetic stream failure')); } }));
   } };
   await assert.rejects(bofaAdapter.fetchDownload(context, deposit, from, to), /Synthetic stream failure/);

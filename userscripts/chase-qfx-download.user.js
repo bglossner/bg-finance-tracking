@@ -434,6 +434,8 @@
           return `${label} reached the page limit. Try a later start date. No file was sent.`;
         case "invalid-activity":
           return `${label} returned invalid activity. No file was sent.`;
+        case "activity-order":
+          return `${label} returned postings out of date order. No file was sent.`;
         case "transaction-conflict":
           return `${label} returned conflicting copies of a transaction. No file was sent.`;
         case "status-error":

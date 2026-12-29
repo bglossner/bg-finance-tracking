@@ -53,17 +53,19 @@ storage, indexed by an account hash.
 4. Configure a private `"bank": "bofa"` alias for each account with the matching `deposit` or `card` family. Drop completed files into the inbox and run `ops/real/import.sh`. Check the balance result for deposits and reconcile cards manually. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
 For an existing installation, replace the source in the same Tampermonkey entry
-with version `1.1.0` and save. Confirmed dates carry forward.
+with version `1.1.1` and save. Confirmed dates carry forward.
 
 The script follows BofA deposit activity pages and writes completed postings
-and their running balances in the selected date range. Early stopping assumes
-the bank paginates newest first. The script stops early after the page's date
-bound and descending postings reach past the selected start day. It reads to
-the last page when it encounters an out-of-order posting before that point.
-Repeated postings with the same transaction token are included once when the
-posting details agree. The script declines downloads if a page token repeats,
-the 40-page limit is reached before coverage, or the bank's history cannot
-reach the start date. Use the bank's own CSV for dates outside that coverage.
+and their running balances in the selected date range. It verifies newest-first
+posting dates within and across fetched pages and stops once a completed
+posting predates the selected start date. This allows the complete start day
+to span multiple pages. Each posting on a continuation page must identify
+the selected account. Matching copies with the same transaction token appear once.
+
+If the feed ends before reaching an earlier posting, the script declines the
+download because the API gives no independent proof of full account history.
+It also declines out-of-order pages, repeated page tokens, and ranges that need
+more than 40 pages. Use the bank's own CSV for dates outside that coverage.
 
 For a card, the script reads the closing dates from the bank's statement picker,
 requests each overlapping statement and current activity when applicable, and

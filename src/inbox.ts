@@ -3,6 +3,7 @@ import { constants, type Stats } from 'node:fs';
 import { lstat, mkdtemp, open, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { StartingBalanceError, type ImportResult, type ImportRow, type StatementImport } from './actual.js';
+import quarantineReasons from './importers/quarantine-reasons.json' with { type: 'json' };
 import { matchStatement, readStatement, statementExtension, statementHash, type ReaderFilter, type RoutedStatement, type Routes } from './importers/reader-registry.js';
 import { InvalidStatement, type StatementExtension } from './importers/source-adapter.js';
 import { nextExportWindow } from './state/export-window.js';
@@ -158,13 +159,16 @@ async function move(candidate: Candidate, target: string): Promise<void> {
   await finishMove(candidate, dirname(target));
 }
 
+const safeQuarantineReasons = new Set(quarantineReasons);
+
 async function quarantine(directory: string, candidate: Candidate, reason: string): Promise<void> {
   const target = await destination(directory, candidate);
   const note = `${target}.reason.txt`;
   const explanation = await open(note, 'wx', 0o600);
   try {
     try {
-      await explanation.writeFile(`${reason}\n`);
+      const safeReason = safeQuarantineReasons.has(reason) ? reason : 'Statement was rejected.';
+      await explanation.writeFile(`${safeReason}\n`);
       await explanation.sync();
     } finally {
       await explanation.close();
@@ -206,7 +210,7 @@ async function prepare(candidate: Candidate, options: Options, blocked: Set<stri
   try {
     alias = matchStatement(options.routes, candidate.path, contents, extension, candidate.alias, options.acceptReader);
   } catch (error) {
-    // Matcher messages are fixed strings and contain no statement values.
+    // Preserve known matcher reasons. Quarantine filters unexpected messages.
     return error instanceof Error ? error.message : 'Statement could not be routed.';
   }
   const { bank, family } = options.routes.get(alias)!;

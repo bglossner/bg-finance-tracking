@@ -377,8 +377,8 @@ before the first import for a newly supported bank.
    ```
 
    When ready, run `ops/real/import.sh` on the cloud desktop.
-   `ops/real/status.sh` reports the server and counts regular files in the
-   inbox and quarantine, including quarantine reason files.
+   `ops/real/status.sh` reports the server, counts files by inbox stage and
+   summarizes quarantine reasons. See [retry a rejected file](IMPORTS.md#troubleshoot).
 9. Look for `balance check: matches as of` for each account. A local interactive
    run shows the signed difference on a mismatch. Scheduled and redirected runs
    show the status and date. To correct an account with an existing checkpoint,

@@ -163,9 +163,46 @@ output=$(TEST_BALANCE_LINES=1 TEST_REQUIRE_TTY=1 script -q -e -c "'$ops_real/imp
 [[ $output == *'chase-checking: balance check: off by -123.45 as of 2026-01-02'* && $output != *'-456.78'* ]]
 printf 'PASS alias-scoped flag and terminal-only signed balance differences\n'
 
-printf '%s\n' 'FAKE_PRIVATE body' > "$BGFIN_REAL_ROOT/intake/inbox/FAKE_PRIVATE.qfx"
-printf '%s\n' 'FAKE_PRIVATE quarantine reason' > "$BGFIN_REAL_ROOT/intake/quarantine/FAKE_PRIVATE.reason.txt"
-ln -s "$settings" "$BGFIN_REAL_ROOT/intake/quarantine/linked-settings"
+printf 'BGFIN_MIN_FILE_AGE_SECONDS=600\n' >> "$settings"
+inbox=$BGFIN_REAL_ROOT/intake/inbox
+quarantine=$BGFIN_REAL_ROOT/intake/quarantine
+mkdir -- "$inbox/chase-checking" "$inbox/.processing" "$inbox/chase-checking/nested"
+for file in "$inbox/FAKE_PRIVATE.qfx" "$inbox/chase-checking/FAKE_PRIVATE.qfx"; do
+    printf '%s\n' 'FAKE_PRIVATE body' > "$file"
+    touch -d '20 minutes ago' "$file"
+done
+for file in "$inbox/recent.qfx" "$inbox/.processing/claimed.qfx" "$inbox/download.qfx.part" "$inbox/chase-checking/nested/ignored.qfx"; do
+    printf '%s\n' 'FAKE_PRIVATE body' > "$file"
+done
+touch -d '1 minute ago' "$inbox/recent.qfx"
+ln -s "$settings" "$inbox/FAKE_PRIVATE-link.qfx"
+touch -h -d '20 minutes ago' "$inbox/FAKE_PRIVATE-link.qfx"
+mkfifo "$inbox/.processing/claimed-fifo"
+for file in "$quarantine/rejected-one" "$quarantine/rejected-two"; do
+    printf '%s\n' 'FAKE_PRIVATE body' > "$file"
+    printf '%s\n' 'Unmatched statement account.' > "$file.reason.txt"
+done
+printf '%s\n' 'FAKE_PRIVATE body' > "$quarantine/rejected-three.reason.txt"
+printf '%s\n' 'Unsupported file extension.' > "$quarantine/rejected-three.reason.txt.reason.txt"
+printf '%s\n' 'FAKE_PRIVATE body' > "$quarantine/rejected-four"
+printf '%s\n' 'Unmatched statement account.' 'FAKE_PRIVATE tampered note' > "$quarantine/rejected-four.reason.txt"
+printf '%s\n' 'FAKE_PRIVATE body' > "$quarantine/rejected-five.reason.txt"
+ln -s "$quarantine/absent-note" "$quarantine/rejected-five.reason.txt.reason.txt"
+ln -s "$settings" "$quarantine/rejected-link"
+printf '%s\n' 'Symbolic links are not accepted.' > "$quarantine/rejected-link.reason.txt"
+ln -s "$settings" "$quarantine/linked-settings.reason.txt"
 status=$("$ops_real/status.sh")
-[[ $status == $'Actual state: running\nPort: 127.0.0.1:5999\ninbox files: 1\nquarantine files: 1' ]]
-printf 'PASS status reports counts without filenames or contents\n'
+for line in 'Actual state: running' 'Port: 127.0.0.1:5999' \
+    'inbox files: 8' 'inbox waiting: 3' 'inbox processing: 2' 'inbox too new: 1' 'inbox ignored: 2' \
+    'quarantine statements: 6' 'quarantine reason notes: 5' 'quarantine reason (2): Unmatched statement account.' \
+    'quarantine reason (1): Unsupported file extension.' 'quarantine reason (1): Unrecognized quarantine reason.' \
+    'quarantine reason (1): Symbolic links are not accepted.'; do
+    if ! grep -Fxq -- "$line" <<< "$status"; then
+        printf 'FAIL expected status line: %s\n%s\n' "$line" "$status" >&2
+        exit 1
+    fi
+done
+[[ $status != *FAKE_PRIVATE* && $status != *rejected-* && $status != *linked-settings* ]]
+traced=$(bash -px "$ops_real/status.sh" 2>&1)
+[[ $traced == *"$status" && $traced != *FAKE_PRIVATE* && $traced != *rejected-* && $traced != *linked-settings* ]]
+printf 'PASS status reports intake stages and fixed quarantine reasons without private data\n'

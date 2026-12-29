@@ -47,8 +47,9 @@ For example, `files=1 duplicates=0 added=2 updated=0 skipped=0 stale=0` means
 one file finished and two transactions were added. A replay can add zero.
 Completed files go to `intake/archive/<alias>/YYYY/`. Rejected files go to
 `intake/quarantine/` with a `.reason.txt` file. A rejected file can leave
-`files=0` with a successful exit. Status counts regular files recursively,
-including temporary downloads, pending files and quarantine reason files.
+`files=0` with a successful exit. Status shows how many inbox files are
+waiting, held in `.processing`, too new, or ignored. It counts quarantine
+statements and reason notes separately and shows how many notes give each reason.
 
 The `skipped` total counts rows that added or updated no transaction. SoFi reports
 rows without `Posted` status separately as `<alias>: skipped pending: N`.
@@ -67,6 +68,13 @@ in overlapping files so identical same-day rows can be counted consistently.
 
 ## Troubleshoot
 
+Run `ops/real/status.sh` first. For a quarantined file, read the reported reason
+and fix it using the table. Find that file and its matching `.reason.txt` locally
+in `$BGFIN_REAL_ROOT/intake/quarantine/`. Move the statement back to
+`$BGFIN_REAL_ROOT/intake/inbox/` with the original filename, or place it in
+`inbox/<alias>/` with the correct extension. Delete its old `.reason.txt`,
+then run `ops/real/import.sh` again. Use a fresh download if the file is damaged.
+
 | Output or symptom | Fix |
 | --- | --- |
 | `Real budget: Set BGFIN_REAL_ROOT explicitly.` | Run the export above in the same WSL shell. |
@@ -76,15 +84,15 @@ in overlapping files so identical same-day rows can be counted consistently.
 | `Real budget: Set each last4 to four digits in a valid config/accounts.json.` · `Set each actualAccount in config/accounts.json before importing.` · `Use a different actualAccount for each alias in config/accounts.json.` | Correct the private mapping using the example above. |
 | `Real budget: Cannot query the local Docker daemon.` · `Run setup.sh to start the real Actual server.` · `Expected one Actual server in the real Compose project.` · `Cannot inspect the real Actual server.` · `The real Actual server belongs to a different data root.` · `The real Actual server must be on the real Docker network.` | Start local Docker and check access to its socket. Check status with the root from setup. Follow the [setup guide](WINDOWS_SETUP.md) if the server is absent or stopped. |
 | `Real budget: Drop-folder intake has no dry-run mode. See Real budget setup in README.md for single-file validation.` · `Usage: import.sh [--set-starting-balance ALIAS] (set BGFIN_REAL_ROOT).` · `Unknown account alias for --set-starting-balance.` | Run the wrapper with no arguments for a normal import. Use a configured alias for a reset. See the [single-file preview](README.md#real-budget-setup-glossner) for dry runs. |
-| `files=0`, file still waiting, no error | Check the WSL path. Finish the copy and remove any final `.part`, `.crdownload`, `.download` or `.tmp` suffix. Wait for the minimum age and check the WSL clock if the file's timestamp is in the future. Use the top-level inbox or one alias folder. Other directory names and deeper folders can be ignored. Leave the reserved `.processing` folder to the importer. |
+| `inbox too new: N` | Wait for the minimum age or check the WSL clock if the file's timestamp is in the future. |
+| `inbox ignored: N` | Finish copying and remove any final `.part`, `.crdownload`, `.download` or `.tmp` suffix. Use the top-level inbox or one alias folder. |
+| `inbox processing: N` | The importer has claimed the files. If the last run failed, check the budget connection and intake permissions, then retry. Leave these files in place. |
 | `Real budget: Import failed (exit 125). Check the settings, Docker and intake permissions.` | Check Docker and rebuild the image. Docker can return 125 when the image is missing or the container cannot start. |
 | `Real budget: Import failed (exit <n>). Check the settings, Docker and intake permissions.` | The wrapper hides most container errors. Check for a stale image, invalid mapping (`bank`, `family`, alias or glob), invalid history date or age setting, wrong budget or Actual account, unreadable files, permissions or disk space. Keep inbox, archive and quarantine on one filesystem. Let an active import finish before retrying. A sync or write failure leaves pending files under `inbox/.processing/` and can defer later files for the same alias. Leave that folder in place for retry. If an account was retargeted, restore its mapping or use a separate intake root. |
 | `<alias>: starting balance was not set. Drop a completed statement with a valid balance and retry.` | Drop an eligible file with a dated balance for that alias. Check routing, file age and quarantine. |
 | `<alias>: Starting balance is ambiguous. Keep one standalone opening transaction before retrying.` · `<alias>: Actual supports opening dates from 1995-01-01 onward.` | Resolve duplicate, split or transfer opening entries in Actual, or use a supported opening date and history cutoff. Then retry. |
 
-Read quarantine reasons locally. The wrapper prints aggregate counts.
-
-| Message in `.reason.txt` | Fix |
+| Quarantine reason | Fix |
 | --- | --- |
 | `Unmatched statement account.` · `Ambiguous statement account.` | Use the correct alias folder or fix the pattern and suffix. For CSV, check `bank` too. |
 | `Unknown account alias.` · `Statement has no account identifier. Supply --account explicitly.` · `Statement could not be routed.` | Use a configured alias folder for the drop-folder import. |
@@ -97,3 +105,4 @@ Read quarantine reasons locally. The wrapper prints aggregate counts.
 | `SoFi CSV has an invalid posting date.` · `SoFi CSV has a missing description or type.` · `SoFi CSV has an invalid transaction amount.` | Download a fresh SoFi activity CSV covering the same posted dates. |
 | `BofA CSV has an invalid date.` · `BofA CSV has an invalid amount.` · `BofA CSV has an amount outside the supported range.` · `BofA CSV has a missing description or payee.` · `BofA CSV has an invalid or duplicate reference number.` | Download a fresh BofA CSV. If the older image reports `BofA CSV has a missing, invalid or duplicate reference number.` for blank card references, rebuild and retry the original export. |
 | `BofA CSV has an invalid summary row.` · `BofA CSV has an unrecognized or repeated summary row.` · `BofA CSV has activity or a closing balance before its opening balance date.` · `BofA CSV summary does not match its transaction rows.` · `BofA CSV has an unexpected opening balance row.` · `BofA CSV has a transaction after the ending balance date.` | Download the original deposit export with its complete summary and transaction rows. |
+| `Statement was rejected.` · `Unrecognized quarantine reason.` | Check the file type and account mapping locally. Rebuild the image and try a fresh export from the bank. |

@@ -6,6 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { runInbox } from '../src/inbox.js';
 import { readStatementBalance } from '../src/importers/chase.js';
 import { parseAccounts } from '../src/importers/reader-registry.js';
+import { InvalidStatement } from '../src/importers/source-adapter.js';
 import { loadAccounts, privateDirectory, saveAccounts, withIntakeLock } from '../src/state/intake-state.js';
 
 const now = new Date('2026-01-20T00:00:00Z');
@@ -78,6 +79,20 @@ test('ignores temporary and recent files and quarantines junk and links without 
   assert.deepEqual((await env.reasons()).sort(), ['Symbolic links are not accepted.\n', 'Unsupported file extension.\n']);
   assert.equal(await readFile(target, 'utf8'), 'outside');
   assert.deepEqual(await readdir(env.inbox), ['.processing', 'checking-recent.qfx', 'checking.qfx.TMP', 'checking.qfx.crdownload', 'checking.qfx.download', 'checking.qfx.part']);
+  assert.deepEqual(env.calls, []);
+});
+
+test('writes a fixed quarantine reason for an unexpected reader error message', async t => {
+  const env = await setup(t);
+  const bofaRoutes = parseAccounts(JSON.stringify({
+    card: { bank: 'bofa', family: 'card', actualAccount: 'Imaginary Card', last4: '0004', filename: 'card-*.csv' },
+  }));
+  await env.drop('card-example.csv', 'synthetic csv');
+  assert.equal(await runInbox({
+    ...env.options, routes: bofaRoutes,
+    async readStatement() { throw new InvalidStatement('Unexpected parser details with synthetic private fields'); },
+  }), true);
+  assert.deepEqual(await env.reasons(), ['Statement was rejected.\n']);
   assert.deepEqual(env.calls, []);
 });
 

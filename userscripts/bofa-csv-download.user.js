@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bank of America CSV downloads
 // @description  Download posted Bank of America activity as CSV from the signed-in account overview.
-// @version      1.0.0
+// @version      1.1.0
 // @match        https://secure.bankofamerica.com/accounts-home/
 // @match        https://secure.bankofamerica.com/accounts-home/?*
 // @grant        none
@@ -551,6 +551,7 @@
         ? await adapter.fetchDownload(ctx, account, from, to)
         : await ctx.request(adapter.buildDownloadRequest(account, from, to, token));
       if (response === null) return { ok: false, reason: "unsupported-range" };
+      if (adapter.fetchDownload && "reason" in response) return { ok: false, reason: response.reason };
       const blob = await response.blob();
       const text = adapter.decodeResponse ? await adapter.decodeResponse(blob) : await blob.text();
       const result = adapter.validateResponse(text, account, from, to);
@@ -584,6 +585,14 @@
           return "No transactions in this date range.";
         case "unsupported-range":
           return `${label} activity cannot cover this date range. No file was sent.`;
+        case "pagination-loop":
+          return `${label} repeated a page token. No file was sent.`;
+        case "pagination-limit":
+          return `${label} reached the page limit. Try a later start date. No file was sent.`;
+        case "invalid-activity":
+          return `${label} returned invalid activity. No file was sent.`;
+        case "transaction-conflict":
+          return `${label} returned conflicting copies of a transaction. No file was sent.`;
         case "status-error":
           return `${label} returned an error (code ${code}). No file was sent.`;
         case "wrong-family":
@@ -875,6 +884,7 @@
   const overviewPath = "/accounts-home/";
   const listPath = "/ogateway/ps-dashboard/online/decorate-accounts-overview/v1?request_locale=en-us";
   const depositPath = "/ogateway/addapi/v1/activity";
+  const depositPageLimit = 40;
   const detailsPath = "/myaccounts/brain/redirect.go";
   const cardPath = "/myaccounts/details/card/download-transactions.go";
   const opaqueToken = /^[\x21-\x7e]{1,2048}$/;
@@ -969,7 +979,8 @@
     return response;
   }
 
-  async function readJson(response) {
+  async function readJson(response, InvalidResponse = Error) {
+    const bytes = await response.arrayBuffer();
     try {
       // Recover the JSON number's exact decimal text for amount fields.
       const amountText = (key, value, context) => {
@@ -977,16 +988,18 @@
         if (!context?.source) throw new Error("Decimal source text unavailable.");
         return context.source;
       };
-      const body = new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
+      const body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       const parsed = JSON.parse(body, amountText);
       return typeof parsed === "string" ? JSON.parse(parsed, amountText) : parsed;
     } catch {
-      throw new Error("BofA did not return valid JSON.");
+      throw new InvalidResponse("BofA did not return valid JSON.");
     }
   }
 
   function activityStart(value) {
     const { month, day, year } = value ?? {};
+    if (![month, day, year].every(part => typeof part === "string" || Number.isInteger(part)))
+      throw new InvalidCsv("BofA activity has an invalid date.");
     return bofaIsoDate(`${month}/${day}/${year}`);
   }
 
@@ -996,40 +1009,93 @@
     return new Response(`${records.join("\r\n")}\r\n`, { headers: { "Content-Type": "text/csv; charset=UTF-8" } });
   }
 
-  function depositCsv(payload, account, from, to) {
+  function readDepositPage(payload, account) {
     const activity = payload?.payload?.depositActivity;
     const identifier = activity?.summary?.account?.identifier;
+    if (!identifier || typeof identifier.adx !== "string" || typeof identifier.formattedAccountNumber !== "string")
+      throw new InvalidCsv("BofA deposit activity has an unfamiliar account shape.");
+    if (identifier.adx !== account.id || lastFour(identifier.formattedAccountNumber) !== account.last4)
+      return { reason: "wrong-account" };
     const transactions = activity?.transactionList?.transactions;
     const paging = payload?.pagingRules;
-    if (identifier?.adx !== account.id || lastFour(identifier.formattedAccountNumber) !== account.last4 ||
-        !Array.isArray(transactions) || !paging || typeof paging !== "object" || Array.isArray(paging))
-      throw new Error("BofA deposit activity has an unfamiliar shape or account.");
+    if (!Array.isArray(transactions) || !paging || typeof paging !== "object" || Array.isArray(paging))
+      throw new InvalidCsv("BofA deposit activity has an unfamiliar shape.");
     if (!Object.hasOwn(paging, "pagingNextPageItemToken"))
-      throw new Error("BofA deposit activity has an unfamiliar paging state.");
+      throw new InvalidCsv("BofA deposit activity has an unfamiliar paging state.");
     const next = paging.pagingNextPageItemToken;
     if (next !== null && next !== "" && !hasToken(next))
-      throw new Error("BofA deposit activity has an invalid paging state.");
-    if (next || from < activityStart(activity.formattedAttributes?.activityDate)) return null;
-    const completed = [];
-    for (const transaction of transactions) {
-      const status = transaction?.status?.value;
-      if (typeof status !== "string" || !status.trim()) throw new Error("BofA transaction status is missing.");
-      if (status.trim().toLowerCase() !== "completed") continue;
-      if (transaction.accountIdentifier?.adxid !== account.id)
-        throw new Error("BofA transaction account could not be verified.");
-      const date = bofaIsoDate(transaction.formattedPostedDate ?? "");
-      completed.push({ date, transaction });
+      throw new InvalidCsv("BofA deposit activity has an invalid paging state.");
+    const start = activityStart(activity.formattedAttributes?.activityDate);
+    return { next, start, transactions };
+  }
+
+  function depositPosting(transaction, account) {
+    const status = transaction?.status?.value;
+    if (typeof status !== "string" || !status.trim()) throw new InvalidCsv("BofA transaction status is missing.");
+    const state = status.trim().toLowerCase();
+    const completed = state === "completed";
+    const owner = transaction.accountIdentifier?.adxid;
+    if ((completed || owner !== undefined) && owner !== account.id)
+      return { reason: "wrong-account" };
+    if (!completed) return { content: state };
+    const cells = [
+      transaction.formattedPostedDate,
+      transaction.preferredDescription,
+      transaction.amount?.amount,
+      transaction.actualRunningBalanceAmount?.amount ?? "",
+    ];
+    if (cells.some(cell => typeof cell !== "string") || !cells[1].trim())
+      throw new InvalidCsv("BofA deposit activity has an unfamiliar transaction.");
+    const [rawDate, description, amount, balance] = cells;
+    const date = bofaIsoDate(rawDate);
+    const content = JSON.stringify([
+      date, description.trim().replace(/\r\n?/g, "\n"), bofaCents(amount), balance.trim() ? bofaCents(balance) : null,
+    ]);
+    return { date, cells, content };
+  }
+
+  async function downloadDeposits(ctx, account, from, to, buildRequest) {
+    const rows = [];
+    const requested = new Set();
+    const byToken = new Map();
+    let startingToken;
+    let previousDate;
+    let earliestStart;
+    let descending = true;
+    for (let page = 0; page < depositPageLimit; page++) {
+      const response = await requestOk(ctx, buildRequest(account, from, to, startingToken));
+      const { next, start, transactions, reason } = readDepositPage(await readJson(response, InvalidCsv), account);
+      if (reason) return { reason };
+      if (next && requested.has(next)) return { reason: "pagination-loop" };
+      if (!earliestStart || start < earliestStart) earliestStart = start;
+      for (const transaction of transactions) {
+        const posting = depositPosting(transaction, account);
+        if (posting.reason) return { reason: posting.reason };
+        if (posting.date && posting.date < start) throw new InvalidCsv("BofA posting precedes the page's start date.");
+        const token = transaction.transactionToken;
+        if (token != null && token !== "") {
+          if (!hasToken(token)) throw new InvalidCsv("BofA transaction has an invalid token.");
+          if (byToken.has(token)) {
+            if (byToken.get(token) !== posting.content) return { reason: "transaction-conflict" };
+            continue;
+          }
+          byToken.set(token, posting.content);
+        }
+        if (!posting.date) continue;
+        const { date, cells } = posting;
+        if (previousDate && date > previousDate) descending = false;
+        previousDate = date;
+        if (date >= from && date <= to) rows.push(cells);
+      }
+
+      // Corroborate the date bound with the completed postings. An earlier
+      // day is required because a page can split the inclusive start day.
+      if (descending && start <= from && previousDate && previousDate < from) return csvResponse(bofaDepositColumns, rows);
+      if (!next) return earliestStart <= from ? csvResponse(bofaDepositColumns, rows) : null;
+      requested.add(next);
+      startingToken = next;
     }
-    const rows = completed.filter(({ date }) => date >= from && date <= to)
-      .map(({ transaction }) => [
-        transaction.formattedPostedDate,
-        transaction.preferredDescription,
-        transaction.amount?.amount,
-        transaction.actualRunningBalanceAmount?.amount ?? "",
-      ]);
-    if (rows.some(row => row.some(cell => typeof cell !== "string")))
-      throw new Error("BofA deposit activity has an unfamiliar transaction.");
-    return csvResponse(bofaDepositColumns, rows);
+    return { reason: "pagination-limit" };
   }
 
   const bofaAdapter = {
@@ -1052,28 +1118,37 @@
         key: await hashAccountKey(account.id, "bgfin.bofa.v1."),
       })));
     },
-    buildDownloadRequest(account, from, to, statementId) {
+    buildDownloadRequest(account, from, to, token) {
       if (!validRange(from, to) || !hasToken(account.id)) throw new Error("Invalid BofA download request.");
       if (account.family === "deposit") {
+        const pagingRules = { pagingRequestedItemCount: 50 };
+        if (token !== undefined) {
+          if (!hasToken(token)) throw new Error("Invalid BofA pagination token.");
+          pagingRules.pagingStartingItemToken = token;
+        }
         return {
           path: depositPath,
           method: "POST",
           headers: { Accept: "application/json", "Content-Type": "application/json; charset=UTF-8",
             "request-locale": "en-us", "x-boa-flow": "SPA" },
-          body: JSON.stringify({ payload: { accountToken: account.id }, pagingRules: { pagingRequestedItemCount: 50 } }),
+          body: JSON.stringify({ payload: { accountToken: account.id }, pagingRules }),
         };
       }
-      if (account.family !== "card" || !hasToken(statementId)) throw new Error("Invalid BofA download request.");
+      if (account.family !== "card" || !hasToken(token)) throw new Error("Invalid BofA download request.");
       const query = new URLSearchParams({
-        adx: account.id, stx: statementId, target: "downloadStmtFromDateList", formatType: "csv",
+        adx: account.id, stx: token, target: "downloadStmtFromDateList", formatType: "csv",
       });
       return { path: `${cardPath}?${query}`, method: "GET", headers: { Accept: "text/csv, application/csv" } };
     },
     async fetchDownload(ctx, account, from, to) {
       if (!validRange(from, to) || !hasToken(account.id)) throw new Error("Invalid BofA download request.");
       if (account.family === "deposit") {
-        const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to));
-        return depositCsv(await readJson(response), account, from, to);
+        try {
+          return await downloadDeposits(ctx, account, from, to, this.buildDownloadRequest);
+        } catch (error) {
+          if (error instanceof InvalidCsv) return { reason: "invalid-activity" };
+          throw error;
+        }
       }
       if (account.family !== "card") throw new Error("Invalid BofA download request.");
       const query = new URLSearchParams({

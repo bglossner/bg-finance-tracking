@@ -52,11 +52,18 @@ storage, indexed by an account hash.
 3. Set the inclusive range from the importer's next export date. Select **Download CSV** or **Download all**. Check Downloads for `BofA<last4>_Activity_<from>_<to>.csv` before selecting **Confirm file saved**. A valid empty range displays **No transactions in this date range**.
 4. Configure a private `"bank": "bofa"` alias for each account with the matching `deposit` or `card` family. Drop completed files into the inbox and run `ops/real/import.sh`. Check the balance result for deposits and reconcile cards manually. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
-The script converts deposit activity to CSV using completed transactions and
-their running balances. The response must explicitly report no next-page token,
-and the start date must be on or after BofA's reported activity start. Use the
-bank's own CSV for older activity or a paginated response. The captured API
-sample covers the initial request only.
+For an existing installation, replace the source in the same Tampermonkey entry
+with version `1.1.0` and save. Confirmed dates carry forward.
+
+The script follows BofA deposit activity pages and writes completed postings
+and their running balances in the selected date range. Early stopping assumes
+the bank paginates newest first. The script stops early after the page's date
+bound and descending postings reach past the selected start day. It reads to
+the last page when it encounters an out-of-order posting before that point.
+Repeated postings with the same transaction token are included once when the
+posting details agree. The script declines downloads if a page token repeats,
+the 40-page limit is reached before coverage, or the bank's history cannot
+reach the start date. Use the bank's own CSV for dates outside that coverage.
 
 For a card, the script reads the closing dates from the bank's statement picker,
 requests each overlapping statement and current activity when applicable, and

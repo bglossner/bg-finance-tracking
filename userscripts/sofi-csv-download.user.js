@@ -407,6 +407,7 @@
         ? await adapter.fetchDownload(ctx, account, from, to)
         : await ctx.request(adapter.buildDownloadRequest(account, from, to, token));
       if (response === null) return { ok: false, reason: "unsupported-range" };
+      if (adapter.fetchDownload && "reason" in response) return { ok: false, reason: response.reason };
       const blob = await response.blob();
       const text = adapter.decodeResponse ? await adapter.decodeResponse(blob) : await blob.text();
       const result = adapter.validateResponse(text, account, from, to);
@@ -440,6 +441,14 @@
           return "No transactions in this date range.";
         case "unsupported-range":
           return `${label} activity cannot cover this date range. No file was sent.`;
+        case "pagination-loop":
+          return `${label} repeated a page token. No file was sent.`;
+        case "pagination-limit":
+          return `${label} reached the page limit. Try a later start date. No file was sent.`;
+        case "invalid-activity":
+          return `${label} returned invalid activity. No file was sent.`;
+        case "transaction-conflict":
+          return `${label} returned conflicting copies of a transaction. No file was sent.`;
         case "status-error":
           return `${label} returned an error (code ${code}). No file was sent.`;
         case "wrong-family":

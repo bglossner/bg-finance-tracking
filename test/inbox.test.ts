@@ -82,6 +82,36 @@ test('ignores temporary and recent files and quarantines junk and links without 
   assert.deepEqual(env.calls, []);
 });
 
+test('reports recent SoFi drops across inbox, alias and processing folders and imports them after the wait', async t => {
+  const env = await setup(t);
+  const sofiRoutes = parseAccounts(JSON.stringify({
+    checking: { bank: 'sofi', actualAccount: 'Imaginary SoFi', last4: '0001', filename: 'sofi-*.csv' },
+  }));
+  const options = { ...env.options, routes: sofiRoutes, readStatement: undefined };
+  const csv = await fixture('sofi-synthetic.csv');
+  await privateDirectory(join(env.inbox, 'checking'));
+  const processing = await privateDirectory(join(env.inbox, '.processing'));
+  await privateDirectory(join(processing, 'checking.abc123'));
+  await env.drop('sofi-fresh.csv', csv, new Date(now.getTime() - 400));
+  await env.drop('checking/native.csv', csv, new Date(now.getTime() - 9100));
+  await env.drop('.processing/checking.abc123/held.csv', csv, new Date(now.getTime() - 3500));
+  await env.drop('checking/temporary.csv.part', csv, now);
+
+  assert.equal(await runInbox(options), true);
+  assert.equal(env.reports.filter(message => message.includes('too new')).length, 1);
+  assert.ok(env.reports.includes('3 files are too new to import yet. Run again in 10s.'));
+  assert.deepEqual(env.calls, []);
+  assert.deepEqual(await env.pending(), ['held.csv']);
+  assert.deepEqual(await env.reasons(), []);
+
+  env.reports.length = 0;
+  assert.equal(await runInbox({ ...options, now: new Date(now.getTime() + 10_000) }), true);
+  assert.ok(env.reports.some(message => message.startsWith('checking: 3 files processed')));
+  assert.ok(env.reports.every(message => !message.includes('too new')));
+  assert.deepEqual(await env.pending(), []);
+  assert.deepEqual(await readdir(join(env.inbox, 'checking')), ['temporary.csv.part']);
+});
+
 test('writes a fixed quarantine reason for an unexpected reader error message', async t => {
   const env = await setup(t);
   const bofaRoutes = parseAccounts(JSON.stringify({

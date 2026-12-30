@@ -330,7 +330,10 @@ bills where it is wanted and test delivery with a calendar reminder.
 For setup on a Windows computer, follow the [Windows 11 and WSL 2 guide](WINDOWS_SETUP.md).
 For SoFi or BofA, add the matching bank aliases above and drop completed CSVs
 in the same private inbox. Rebuild `bgfin-job:real` from the updated checkout
-before the first import for a newly supported bank.
+before the first import for a newly supported bank. A rebuild also fixes a
+first-run `/app/package.json` permission error. The updated Dockerfile sets
+the application permissions inside the image, so a checkout `chmod` is no
+longer needed.
 
 1. On the cloud desktop, run setup from the repository root. It requires
    Docker Compose v2.24.4 or later, `ss`, and `jq`.

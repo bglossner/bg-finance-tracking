@@ -227,6 +227,16 @@ rm -- "${waiting[@]}"
 check_failure_reason 'FAKE_PRIVATE: Starting balance is ambiguous. Keep one standalone opening transaction before retrying.' \
     'Starting balance is ambiguous. Keep one standalone opening transaction before retrying.'
 empty_summary='files=0 duplicates=0 added=0 updated=0 skipped=0 stale=0'
+age_failures=0
+for notice in '1 file is too new to import yet. Run again in 9s.' '3 files are too new to import yet. Run again in 2s.'; do
+    if age_output=$(TEST_JOB_DIAGNOSTIC="$notice"$'\n'"$notice FAKE_PRIVATE.csv" TEST_JOB_STATUS=0 \
+        "$ops_real/import.sh" 2>&1) && [[ $age_output == "$notice"$'\n'"$empty_summary" ]]; then
+        continue
+    fi
+    printf 'FAIL expected one age notice and a successful run\n%s\n' "$age_output" >&2
+    (( age_failures += 1 ))
+done
+(( age_failures == 0 ))
 all_reasons=$(jq -r '.failures[], .stages[]' "$repo/src/import-diagnostics.json")
 if registered_output=$(TEST_JOB_DIAGNOSTIC="$all_reasons" "$ops_real/import.sh" 2>&1); then exit 1; fi
 expected_reasons=$(awk -v unreadable="$unreadable_image" -v rebuild="$rebuild" '

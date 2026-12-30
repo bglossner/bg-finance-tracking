@@ -74,7 +74,10 @@ const safeAlias = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 
 const temporarySuffix = /\.(crdownload|part|download|tmp)$/i;
 
-async function claimInbox(inbox: string, processing: string, cutoff: number, warn: (error: unknown) => void, alias?: string): Promise<void> {
+async function claimInbox(
+  inbox: string, processing: string, cutoff: number, deferRecent: (mtimeMs: number) => void,
+  warn: (error: unknown) => void, alias?: string,
+): Promise<void> {
   const role = alias === undefined ? 'inbox' : 'alias folder';
   const directory = await open(inbox, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(error => {
     throw directoryAccessError(error, role);
@@ -89,7 +92,7 @@ async function claimInbox(inbox: string, processing: string, cutoff: number, war
       try {
         const info = await lstat(path).catch(error => { throw directoryAccessError(error, role); });
         if (info.isDirectory()) {
-          if (alias === undefined && safeAlias.test(name)) await claimInbox(path, processing, cutoff, warn, name);
+          if (alias === undefined && safeAlias.test(name)) await claimInbox(path, processing, cutoff, deferRecent, warn, name);
         } else if (info.mtimeMs <= cutoff) {
           requirePrivateDirectory(await directory.stat(), role, true);
           await requireWritableDirectory(processing, 'processing');
@@ -108,6 +111,8 @@ async function claimInbox(inbox: string, processing: string, cutoff: number, war
           }
           await syncDirectory(claimed, 'processing');
           await directory.sync();
+        } else {
+          deferRecent(info.mtimeMs);
         }
       } catch (error) {
         if (!isMissing(error)) warn(error);
@@ -120,7 +125,9 @@ async function claimInbox(inbox: string, processing: string, cutoff: number, war
   }
 }
 
-async function* claimedFiles(processing: string, cutoff: number, warn: (error: unknown) => void): AsyncGenerator<Candidate> {
+async function* claimedFiles(
+  processing: string, cutoff: number, deferRecent: (mtimeMs: number) => void, warn: (error: unknown) => void,
+): AsyncGenerator<Candidate> {
   const names = await atImportStage('claim', () => readdir(processing).catch(error => {
     throw directoryAccessError(error, 'processing');
   }));
@@ -138,6 +145,7 @@ async function* claimedFiles(processing: string, cutoff: number, warn: (error: u
       const path = join(directory, files[0]);
       const info = await lstat(path);
       if (info.mtimeMs <= cutoff) yield { path, info, alias: route[1] };
+      else deferRecent(info.mtimeMs);
     } catch (error) {
       warn(directoryAccessError(error, 'processing'));
     }
@@ -354,9 +362,16 @@ export async function runInbox(options: Options): Promise<boolean> {
       options.warn(importFailureMessage(error, 'claim'));
       success = false;
     }
-    const cutoff = now.getTime() - options.minimumAgeSeconds * 1000;
-    await atImportStage('claim', () => claimInbox(inbox, processing, cutoff, scanFailed));
-    for await (const candidate of claimedFiles(processing, cutoff, scanFailed)) {
+    const minimumAgeMs = options.minimumAgeSeconds * 1000;
+    const cutoff = now.getTime() - minimumAgeMs;
+    let tooNew = 0;
+    let newestDeferredMtime = -Infinity;
+    function deferRecent(mtimeMs: number) {
+      tooNew++;
+      newestDeferredMtime = Math.max(newestDeferredMtime, mtimeMs);
+    }
+    await atImportStage('claim', () => claimInbox(inbox, processing, cutoff, deferRecent, scanFailed));
+    for await (const candidate of claimedFiles(processing, cutoff, deferRecent, scanFailed)) {
       try {
         const job = await prepare(candidate, options, blocked);
         if (typeof job === 'string') await quarantine(rejected, candidate, job);
@@ -426,6 +441,12 @@ export async function runInbox(options: Options): Promise<boolean> {
       if (!latest || Date.parse(latest) < Date.parse(now.toISOString().slice(0, 10)) - options.staleDays * 86_400_000) {
         options.warn(`${alias}: account is stale.`);
       }
+    }
+    if (tooNew) {
+      const retryCutoff = (options.now?.getTime() ?? Date.now()) - minimumAgeMs;
+      const seconds = Math.max(0, Math.ceil((newestDeferredMtime - retryCutoff) / 1000));
+      const files = tooNew === 1 ? '1 file is' : `${tooNew} files are`;
+      options.report(`${files} too new to import yet. Run again in ${seconds}s.`);
     }
     return success;
   });

@@ -143,6 +143,7 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
     }
     /^[A-Za-z0-9_-]+: balance check: (matches|mismatch) as of [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ ||
     /^[A-Za-z0-9_-]+: balance check: skipped \((no valid LEDGERBAL|CSV has no statement balance)\)\.$/ ||
+    /^(1 file is|[1-9][0-9]* files are) too new to import yet\. Run again in [0-9]+s\.$/ ||
     /^[A-Za-z0-9_-]+: skipped pending: [0-9]+$/ { print }
     /^[A-Za-z0-9_-]+: to rebase, use --set-starting-balance [A-Za-z0-9_-]+ with a fresh statement containing a balance\.$/ {
         if ($1 == $6 ":") print

@@ -35,6 +35,8 @@ Actual account. Replace `XXXX`, `YYYY`, `ZZZZ` or `WWWW` in `last4` and
    rename it to its final name. Wait at least 10 seconds after the last write
    unless `BGFIN_MIN_FILE_AGE_SECONDS` in `config/actual.env` sets another interval.
 3. In WSL, use the root from setup. Run the build line after pulling updates.
+   The updated Dockerfile sets application permissions during the build, so
+   the earlier checkout `chmod` is no longer needed.
 
    ```sh
    export BGFIN_REAL_ROOT="$HOME/.local/share/bg-finance-tracking/real"
@@ -45,6 +47,9 @@ Actual account. Replace `XXXX`, `YYYY`, `ZZZZ` or `WWWW` in `last4` and
 
 For example, `files=1 duplicates=0 added=2 updated=0 skipped=0 stale=0` means
 one file finished and two transactions were added. A replay can add zero.
+If a completed file is still too new, a successful run reports how many
+files are waiting and how long to wait before retrying. The age check uses
+the file's last write time. A rename leaves that time intact.
 Completed files go to `intake/archive/<alias>/YYYY/`. Rejected files go to
 `intake/quarantine/` with a `.reason.txt` file. A rejected file can leave
 `files=0` with a successful exit. Status shows how many inbox files are
@@ -87,7 +92,7 @@ Import failure messages begin with `Real budget:`.
 | `Real budget: Set each last4 to four digits in a valid config/accounts.json.` · `Set each actualAccount in config/accounts.json before importing.` · `Use a different actualAccount for each alias in config/accounts.json.` | Correct the private mapping using the example above. |
 | `Real budget: Cannot query the local Docker daemon.` · `Run setup.sh to start the real Actual server.` · `Expected one Actual server in the real Compose project.` · `Cannot inspect the real Actual server.` · `The real Actual server belongs to a different data root.` · `The real Actual server must be on the real Docker network.` | Start local Docker and check access to its socket. Check status with the root from setup. Follow the [setup guide](WINDOWS_SETUP.md) if the server is absent or stopped. |
 | `Rebuild the job image to enable bank CSV imports.` | Run the printed build command from the checkout, then run `ops/real/import.sh` again. The image lacks the required CSV option. |
-| `The job image is not readable by your user. Rebuild it:` | Run the printed build command from the updated checkout, then retry the import. The build makes the application readable to the non-root import user even when the checkout uses owner-only permissions. |
+| `The job image is not readable by your user. Rebuild it:` · `Cannot read package config /app/package.json: permission denied.` | Rebuild using the command above and retry the import. The old wrapper could show only `Import failed (exit 1)` for this first-run error. The updated build handles owner-only checkouts without a checkout `chmod`. |
 | `Cannot inspect the job image. Check Docker and the local job image.` · `Could not check bank CSV support in the job image. Check Docker and the local job image.` | Check access to local Docker and run the build command above to make sure `bgfin-job:real` exists and can start. |
 | `Real budget: Drop-folder intake has no dry-run mode. See Real budget setup in README.md for single-file validation.` · `Usage: import.sh [--set-starting-balance ALIAS] (set BGFIN_REAL_ROOT).` · `Unknown account alias for --set-starting-balance.` | Run the wrapper with no arguments for a normal import. Use a configured alias for a reset. See the [single-file preview](README.md#real-budget-setup-glossner) for dry runs. |
 | `Usage: inbox-cli.js [--qfx-only \| --qfx-or-bank-csv] [--set-starting-balance ALIAS]` | Run `ops/real/import.sh` with no arguments for a normal import. Rebuild the job image if the wrapper and image came from different checkouts. |
@@ -101,6 +106,7 @@ Import failure messages begin with `Real budget:`.
 | `An account destination changed. Use a separate intake data root.` | Restore the previous destination for that alias or set up separate intake for the new account. |
 | `Inbox, archive and quarantine must be on the same filesystem.` · `Archive crosses filesystems.` | Keep intake, its archive subfolders, and quarantine on one WSL filesystem. |
 | `inbox too new: N` | Wait for the minimum age or check the WSL clock if the file's timestamp is in the future. |
+| `N files are too new to import yet. Run again in Ns.` | Leave the files in the inbox and retry after the stated wait. A wait of `0s` means they may now be eligible. |
 | `inbox ignored: N` | Finish copying and remove any final `.part`, `.crdownload`, `.download` or `.tmp` suffix. Use the top-level inbox or one alias folder. |
 | `inbox processing: N` | The importer has claimed the files. If the last run failed, check the budget connection and intake permissions, then retry. Leave these files in place. |
 | `Import failed (exit <n>). Check Docker and job time limits.` | Check Docker. Exit 125 can mean the container failed to start. Exit 124 means the job timed out. |

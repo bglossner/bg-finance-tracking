@@ -168,13 +168,13 @@ breaking ties. Other charges use `bofa:card:<reference>:<sha256>:1`. The hash
 covers the normalized posted date, signed cents, payee, and address. Identical
 rows with the same nonblank reference are rejected.
 
-An existing bare ID stays with the matching row in Actual. This also protects
-an earlier fee-only import. Later overlaps reuse saved suffixed IDs. If the
-old row cannot be identified safely by date, amount and Actual's normalized
-imported payee, the import stops before writing. A bare ID carries no address.
-An unseen charge alone could be a correction, so include both charges in
-the next export. If date, amount and payee all agree, a lone row cannot
-establish that its address differs from the saved row.
+An existing bare ID stays with the matching row in Actual, including when the
+fee was imported first. New bare IDs store a source fingerprint and later
+overlaps reuse saved IDs. Older bare IDs only have the saved date, amount and
+Actual's imported payee. If those fields cannot identify the old row safely,
+the import stops before writing. Include both charges when an unseen singleton
+could be a correction. Older IDs cannot distinguish a lone address-only change
+or a payee difference hidden by an Actual rule.
 Blank references use the same hash with a one-based occurrence number for
 identical blank rows. Export whole days for consistent overlaps. Card balances
 are checked manually. The

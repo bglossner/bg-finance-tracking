@@ -271,7 +271,8 @@ test('Actual reconciles BofA deposits and deduplicates both layouts across repla
     const { id, importFile } = await syntheticCardAccount('Ambiguous prior');
     const first = '01/03/2026,9,Imaginary same charge,Imaginary first address,-3';
     const other = first.replace('first address', 'other address');
-    assert.deepEqual(await importFile(await parse([cardHeader, first].join('\n'), 'card')), { added: 1, updated: 0 });
+    await api.addTransactions(id, [{ date: '2026-01-03', amount: -300, imported_id: 'bofa:card:9',
+      imported_payee: 'Imaginary Same Charge' }]);
     await assert.rejects(importFile(await parse([cardHeader, first, other].join('\n'), 'card')), /BofA card reference could not be matched safely/);
     const saved = (await api.getTransactions(id, '', '')).filter(row => row.imported_id?.startsWith('bofa:card:9'));
     assert.deepEqual(saved.map(row => row.imported_id), ['bofa:card:9']);
@@ -282,15 +283,32 @@ test('Actual reconciles BofA deposits and deduplicates both layouts across repla
       '01/05/2026,12,İstanbul Market,Imaginary venue,-5', '01/06/2026,13,K-shop,Imaginary venue,-6',
       '01/07/2026,14,NextXjs Shop,Imaginary venue,-7',
     ].join('\n'), 'card');
-    assert.deepEqual(await unicode.importFile(unicodeFile), { added: 5, updated: 0 });
+    assert.equal((await api.importTransactions(unicode.id, unicodeFile.rows.map(row => ({
+      account: unicode.id, date: row.postedDate, amount: row.amountMinor, imported_id: row.imported_id, payee_name: row.payee,
+    })))).added.length, 5);
     assert.deepEqual(await unicode.importFile(unicodeFile), { added: 0, updated: 0 });
 
     const payeePair = await syntheticCardAccount('Distinct normalized payees');
     const street = '01/03/2026,15,Straße Market,Imaginary venue,-3';
     const otherStreet = street.replace('Straße', 'Strasse');
-    assert.deepEqual(await payeePair.importFile(await parse([cardHeader, street].join('\n'), 'card')), { added: 1, updated: 0 });
+    assert.equal((await api.importTransactions(payeePair.id, [{ account: payeePair.id, date: '2026-01-03',
+      amount: -300, imported_id: 'bofa:card:15', payee_name: 'Straße Market' }])).added.length, 1);
     await assert.rejects(payeePair.importFile(await parse([cardHeader, otherStreet].join('\n'), 'card')), /BofA card reference could not be matched safely/);
     assert.deepEqual(await payeePair.importFile(await parse([cardHeader, street, otherStreet].join('\n'), 'card')), { added: 1, updated: 0 });
+
+    const rulePair = await syntheticCardAccount('Rule changes saved imported payee');
+    await api.createRule({
+      stage: 'default', conditionsOp: 'and', conditions: [{ op: 'is', field: 'imported_payee', value: 'Imaginary Source Shop' }],
+      actions: [{ op: 'set', field: 'imported_payee', value: 'Imaginary Other Shop' }],
+    });
+    const source = '01/03/2026,16,Imaginary Source Shop,Imaginary venue,-3';
+    const different = source.replace('Source Shop', 'Other Shop');
+    assert.deepEqual(await rulePair.importFile(await parse([cardHeader, source].join('\n'), 'card')), { added: 1, updated: 0 });
+    const prior = (await api.getTransactions(rulePair.id, '', '')).find(row => row.imported_id === 'bofa:card:16');
+    assert.equal(prior?.imported_payee, 'Imaginary Other Shop');
+    assert.ok(prior?.raw_synced_data?.includes('bgfinBofaCardContentId'));
+    await assert.rejects(rulePair.importFile(await parse([cardHeader, different].join('\n'), 'card')), /BofA card reference could not be matched safely/);
+    assert.deepEqual(await rulePair.importFile(await parse([cardHeader, source, different].join('\n'), 'card')), { added: 1, updated: 0 });
 
     const duplicated = await syntheticCardAccount('Duplicate saved IDs');
     await api.addTransactions(duplicated.id, [

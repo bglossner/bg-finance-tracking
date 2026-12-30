@@ -116,6 +116,7 @@ interface AccountTransaction {
   amount: number;
   imported_id?: string | null;
   imported_payee?: string | null;
+  raw_synced_data?: string | null;
   starting_balance_flag?: boolean | null;
   is_parent?: boolean;
   is_child?: boolean;
@@ -123,7 +124,13 @@ interface AccountTransaction {
   subtransactions?: AccountTransaction[];
 }
 
-function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[]): ImportRow[] {
+type ResolvedImportRow = ImportRow & { readonly bofaCardMetadata?: string };
+
+function bofaCardMetadata(contentId: string): string {
+  return JSON.stringify({ bgfinBofaCardContentId: contentId });
+}
+
+function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[]): ResolvedImportRow[] {
   const groups = new Map<string, { row: ImportRow; contentId: string }[]>();
   for (const row of rows) {
     if (!row.bofaCardIdentity) continue;
@@ -155,17 +162,25 @@ function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[
     });
     const primary = saved.get(referenceId);
     if (!primary || !pending.length) continue;
-    // Match the stored payee using Actual's source normalization, before rules
-    // have a chance to rewrite it. A bare imported ID carries no address.
+    // New bare IDs have an exact source fingerprint. Older ones can only be
+    // matched using the saved date, cents and imported payee.
     const payee = primary.imported_payee;
-    const matches = pending.filter(({ row }) => row.postedDate === primary.date && row.amountMinor === primary.amount &&
-      (!payee || actualPayeeTitle(row.payee ?? '').trim() === payee));
+    const metadata = primary.raw_synced_data;
+    const matches = metadata?.startsWith('{"bgfinBofaCardContentId":')
+      ? pending.filter(({ contentId }) => metadata === bofaCardMetadata(contentId))
+      : pending.filter(({ row }) => row.postedDate === primary.date && row.amountMinor === primary.amount &&
+        (!payee || actualPayeeTitle(row.payee ?? '').trim() === payee));
     if (matches.length !== 1) throw new ImportFailure('ambiguousBofaCardReference');
     for (const { row, contentId } of pending) {
       assigned.set(row, row === matches[0].row ? referenceId : contentId);
     }
   }
-  return rows.map(row => ({ ...row, imported_id: assigned.get(row) ?? row.imported_id }));
+  return rows.map(row => {
+    const imported_id = assigned.get(row) ?? row.imported_id;
+    const identity = row.bofaCardIdentity;
+    const newBareId = identity && imported_id === identity.referenceId && !saved.has(imported_id);
+    return { ...row, imported_id, ...(newBareId && { bofaCardMetadata: bofaCardMetadata(identity.contentId) }) };
+  });
 }
 
 function isStartingBalance(row: AccountTransaction): boolean {
@@ -263,7 +278,7 @@ export async function importIntoActual(
       return matches[0];
     });
     const statementApi = api as StatementApi;
-    let resolvedRows = rows;
+    let resolvedRows: ResolvedImportRow[] = rows;
     let setStartingBalance = Boolean(statement?.setStartingBalance);
     let startingBalanceReset: ImportResult['startingBalanceReset'];
     let latestPostedDate = statement?.resetIfCurrent?.latestPostedDate ?? '';
@@ -300,6 +315,7 @@ export async function importIntoActual(
         date: row.postedDate,
         imported_id: row.imported_id,
         payee_name: row.payee,
+        ...(row.bofaCardMetadata && { raw_synced_data: row.bofaCardMetadata }),
       })));
     if (result.errors.length) throw new ImportFailure('actualRejected');
     if (statement?.balance && setStartingBalance) {

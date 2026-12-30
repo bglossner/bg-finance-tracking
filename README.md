@@ -170,8 +170,8 @@ rows with the same nonblank reference are rejected.
 
 An existing bare ID stays with the matching row in Actual. This also protects
 an earlier fee-only import. Later overlaps reuse saved suffixed IDs. If the
-old row cannot be identified safely by date, amount and available imported
-payee, the import stops before writing. A bare ID carries no address.
+old row cannot be identified safely by date, amount and Actual's normalized
+imported payee, the import stops before writing. A bare ID carries no address.
 An unseen charge alone could be a correction, so include both charges in
 the next export. If date, amount and payee all agree, a lone row cannot
 establish that its address differs from the saved row.

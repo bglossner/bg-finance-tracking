@@ -122,7 +122,13 @@ interface AccountTransaction {
   subtransactions?: AccountTransaction[];
 }
 
-function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[]): ImportRow[] {
+function actualTransaction(accountId: string, row: ImportRow, imported_id = row.imported_id) {
+  return { account: accountId, amount: row.amountMinor, date: row.postedDate, imported_id, payee_name: row.payee };
+}
+
+async function resolveBofaCardIds(
+  api: ActualApi, accountId: string, rows: ImportRow[], transactions: AccountTransaction[],
+): Promise<ImportRow[]> {
   const groups = new Map<string, { row: ImportRow; contentId: string }[]>();
   for (const row of rows) {
     if (!row.bofaCardIdentity) continue;
@@ -143,6 +149,9 @@ function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[
     saved.set(id, transaction);
   }
   const assigned = new Map<ImportRow, string>();
+  const checks: { referenceId: string; payee: string | null | undefined; pending: { row: ImportRow; contentId: string }[];
+    candidates: ImportRow[] }[] = [];
+  const previewRows: { row: ImportRow; referenceId: string }[] = [];
   for (const [referenceId, entries] of groups) {
     if (duplicatedIds.has(referenceId) || entries.some(({ contentId }) => duplicatedIds.has(contentId))) {
       throw new ImportFailure('ambiguousBofaCardReference');
@@ -154,14 +163,35 @@ function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[
     });
     const primary = saved.get(referenceId);
     if (!primary || !pending.length) continue;
-    // Bare IDs carry no address. Match the stored transaction before assigning
-    // its ID to any row, even when this file contains only one of the charges.
-    const payee = primary.imported_payee?.toUpperCase();
-    const matches = pending.filter(({ row }) => row.postedDate === primary.date &&
-      row.amountMinor === primary.amount && (!payee || row.payee?.toUpperCase() === payee));
+    const candidates = pending.filter(({ row }) => row.postedDate === primary.date && row.amountMinor === primary.amount)
+      .map(({ row }) => row);
+    if (!candidates.length) throw new ImportFailure('ambiguousBofaCardReference');
+    checks.push({ referenceId, payee: primary.imported_payee, pending, candidates });
+    if (primary.imported_payee) for (const row of candidates) previewRows.push({ row, referenceId });
+  }
+
+  // Actual stores a normalized imported payee. Compare its read-only preview
+  // rather than approximating its case and punctuation rules.
+  const normalizedPayees = new Map<ImportRow, string | null | undefined>();
+  if (previewRows.length) {
+    const preview = await api.importTransactions(accountId, previewRows.map(({ row, referenceId }) =>
+      actualTransaction(accountId, row, referenceId)), { dryRun: true });
+    if (preview.errors.length || preview.updatedPreview.length !== previewRows.length) {
+      throw new ImportFailure('ambiguousBofaCardReference');
+    }
+    for (const [index, { row, referenceId }] of previewRows.entries()) {
+      const candidate = preview.updatedPreview[index].transaction;
+      if (candidate.imported_id !== referenceId || candidate.date !== row.postedDate || candidate.amount !== row.amountMinor) {
+        throw new ImportFailure('ambiguousBofaCardReference');
+      }
+      normalizedPayees.set(row, candidate.imported_payee);
+    }
+  }
+  for (const { referenceId, payee, pending, candidates } of checks) {
+    const matches = candidates.filter(row => !payee || normalizedPayees.get(row) === payee);
     if (matches.length !== 1) throw new ImportFailure('ambiguousBofaCardReference');
     for (const { row, contentId } of pending) {
-      assigned.set(row, row === matches[0].row ? referenceId : contentId);
+      assigned.set(row, row === matches[0] ? referenceId : contentId);
     }
   }
   return rows.map(row => ({ ...row, imported_id: assigned.get(row) ?? row.imported_id }));
@@ -270,7 +300,7 @@ export async function importIntoActual(
       // Actual's fuzzy matching can take a native opening transaction with
       // no imported ID for a posted row of the same amount and nearby date.
       const transactions = await accountTransactions(statementApi, accountId);
-      if (!statement.skipTransactions) resolvedRows = resolveBofaCardIds(rows, transactions);
+      if (!statement.skipTransactions) resolvedRows = await resolveBofaCardIds(api, accountId, rows, transactions);
       if (setStartingBalance && statement.balance && statement.resetIfCurrent) {
         if (!statement.skipTransactions) {
           for (const row of rows) if (row.postedDate > latestPostedDate) latestPostedDate = row.postedDate;
@@ -293,13 +323,7 @@ export async function importIntoActual(
       }
     }
     const result = statement?.skipTransactions ? { added: [], updated: [], errors: [] } :
-      await api.importTransactions(accountId, resolvedRows.map(row => ({
-        account: accountId,
-        amount: row.amountMinor,
-        date: row.postedDate,
-        imported_id: row.imported_id,
-        payee_name: row.payee,
-      })));
+      await api.importTransactions(accountId, resolvedRows.map(row => actualTransaction(accountId, row)));
     if (result.errors.length) throw new ImportFailure('actualRejected');
     if (statement?.balance && setStartingBalance) {
       const applied = await setOpeningTransaction(statementApi, client, accountId, offbudget, statement.balance, statement.cutoff,

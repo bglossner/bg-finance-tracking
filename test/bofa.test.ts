@@ -272,10 +272,19 @@ test('Actual reconciles BofA deposits and deduplicates both layouts across repla
 
     const unicode = await syntheticCardAccount('Unicode source payees');
     const unicodeFile = await parse([
-      cardHeader, '01/03/2026,10,ß-shop,Imaginary venue,-3', '01/04/2026,11,µ-shop,Imaginary venue,-4',
+      cardHeader, '01/03/2026,10,ẞ-shop,Imaginary venue,-3', '01/04/2026,11,µ-shop,Imaginary venue,-4',
+      '01/05/2026,12,İstanbul Market,Imaginary venue,-5', '01/06/2026,13,K-shop,Imaginary venue,-6',
+      '01/07/2026,14,NextXjs Shop,Imaginary venue,-7',
     ].join('\n'), 'card');
-    assert.deepEqual(await unicode.importFile(unicodeFile), { added: 2, updated: 0 });
+    assert.deepEqual(await unicode.importFile(unicodeFile), { added: 5, updated: 0 });
     assert.deepEqual(await unicode.importFile(unicodeFile), { added: 0, updated: 0 });
+
+    const payeePair = await syntheticCardAccount('Distinct normalized payees');
+    const street = '01/03/2026,15,Straße Market,Imaginary venue,-3';
+    const otherStreet = street.replace('Straße', 'Strasse');
+    assert.deepEqual(await payeePair.importFile(await parse([cardHeader, street].join('\n'), 'card')), { added: 1, updated: 0 });
+    await assert.rejects(payeePair.importFile(await parse([cardHeader, otherStreet].join('\n'), 'card')), /BofA card reference could not be matched safely/);
+    assert.deepEqual(await payeePair.importFile(await parse([cardHeader, street, otherStreet].join('\n'), 'card')), { added: 1, updated: 0 });
 
     const duplicated = await syntheticCardAccount('Duplicate saved IDs');
     await api.addTransactions(duplicated.id, [

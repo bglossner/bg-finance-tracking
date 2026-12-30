@@ -79,8 +79,7 @@ For each alias, this uses the newest balance in the current run after its
 other files import. The balance date must reach the latest activity date
 in Actual and the rows imported in this run. The importer checks again
 before writing the opening balance and excludes existing opening rows.
-It prints a reset or skip reason
-for each account. This mode skips older balances and accounts without a
+Each completed alias reports a reset or skip reason. This mode skips older balances and accounts without a
 balance-bearing file.
 
 For BofA cards, enter or reconcile the opening balance in Actual. Their CSV has

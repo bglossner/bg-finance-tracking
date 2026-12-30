@@ -112,7 +112,8 @@ test('reconciles opening transactions and inclusive balances in Actual', {
       });
     assert.equal((await conditional('2026-01-04')).startingBalanceReset, 'stale');
     assert.deepEqual(opening(await getRows(incomingId)), []);
-    await api.addTransactions(incomingId, [{ date: '2026-01-07', amount: 5, starting_balance_flag: true }]);
+    const futureOpening = { date: '2026-01-07', amount: 5, starting_balance_flag: true };
+    await api.addTransactions(incomingId, [futureOpening]);
     assert.equal((await conditional('2026-01-05', true)).startingBalanceReset, 'reset');
     assert.equal(opening(await getRows(incomingId)).length, 1);
     const concurrentId = await api.createAccount({ name: 'Synthetic Later Activity', offbudget: false, closed: false });

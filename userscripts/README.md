@@ -59,7 +59,7 @@ storage, indexed by an account hash.
 4. Configure a private `"bank": "bofa"` alias for each account with the matching `deposit` or `card` family. Drop completed files into the inbox and run `ops/real/import.sh`. Check the balance result for deposits and reconcile cards manually. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
 For an existing installation, replace the source in the same Tampermonkey entry
-with version `1.1.3` and save. Confirmed dates carry forward.
+with version `1.1.4` and save. Confirmed dates carry forward.
 
 The script follows BofA deposit activity pages and writes completed postings
 and their running balances in the selected date range. It verifies newest-first
@@ -79,8 +79,9 @@ takes the rows posted within the selected dates. It checks the account suffix
 and checks any period prefix in the filename. The current period may use
 `Current`, `Current Transaction`, or `Current Transactions`. A suffix-only
 filename gives no period information, so the script checks the suffix and each
-posting date against the selected statement's bounds. It preserves blank
-references and keeps the highest count of identical blank rows seen in either
+posting date against the selected statement's bounds. It keeps distinct card
+rows with the same reference and merges exact copies across periods. It
+preserves blank references and keeps the highest count of identical blank rows seen in either
 period. Use whole-day overlaps between downloads. If BofA splits distinct but
 identical blank-reference postings across the closing day, the merge can count
 too few. Compare that day with the bank's exports.

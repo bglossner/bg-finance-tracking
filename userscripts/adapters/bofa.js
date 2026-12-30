@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bank of America CSV downloads
 // @description  Download posted Bank of America activity as CSV from the signed-in account overview.
-// @version      1.1.3
+// @version      1.1.4
 // @match        https://secure.bankofamerica.com/accounts-home/
 // @match        https://secure.bankofamerica.com/accounts-home/?*
 // @grant        none
@@ -292,15 +292,12 @@
         const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, id));
         if (!matchesCardFile(response, account.last4, end)) throw new Error("BofA card export has an unexpected account or period.");
         const text = await this.decodeResponse(await response.blob());
-        const cardId = bofaCardIds();
+        const cardId = bofaCardContentIds();
         for (const row of readBofaCsv(text, "card").rows) {
           if (row.postedDate < start || (end && row.postedDate > end))
             throw new Error("BofA card export has a posting outside its statement period.");
           const id = await cardId(row);
-          const seen = byId.get(id);
-          if (seen && (seen.postedDate !== row.postedDate || seen.payee !== row.payee || seen.amountMinor !== row.amountMinor))
-            throw new Error("BofA card exports disagree on a reference number.");
-          if (!seen) byId.set(id, row);
+          if (!byId.has(id)) byId.set(id, row);
         }
       }
       const rows = [...byId.values()].filter(({ postedDate }) => postedDate >= from && postedDate <= to)

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bank of America CSV downloads
 // @description  Download posted Bank of America activity as CSV from the signed-in account overview.
-// @version      1.1.3
+// @version      1.1.4
 // @match        https://secure.bankofamerica.com/accounts-home/
 // @match        https://secure.bankofamerica.com/accounts-home/?*
 // @grant        none
@@ -110,12 +110,19 @@
   const bofaOpening = /^beginning balance(?: as of (.+))?$/i;
   const bofaEnding = /^ending balance(?: as of (.+))?$/i;
 
-  function bofaCardIds() {
-    const nextId = fingerprintOccurrences('bofa:card:row');
-    /** @param {{reference: string, postedDate: string, amountMinor: number, payee: string, address: string}} row */
-    return async ({ reference, postedDate, amountMinor, payee, address }) => {
-      if (reference) return `bofa:card:${reference}`;
-      return nextId(await sha256Hex(JSON.stringify([postedDate, amountMinor, payee, address])));
+  /** @typedef {{reference: string, postedDate: string, amountMinor: number, payee: string, address: string}} BofaCardRow */
+
+  /** @param {BofaCardRow} row */
+  function bofaCardContent({ postedDate, amountMinor, payee, address }) {
+    return JSON.stringify([postedDate, amountMinor, payee, address]);
+  }
+
+  function bofaCardContentIds() {
+    const blankId = fingerprintOccurrences('bofa:card:row');
+    /** @param {BofaCardRow} row */
+    return async row => {
+      const hash = await sha256Hex(bofaCardContent(row));
+      return row.reference ? `bofa:card:${row.reference}:${hash}:1` : blankId(hash);
     };
   }
 
@@ -223,7 +230,7 @@
     const summary = width ? bofaSummary(records.slice(1, headerIndex), width) : undefined;
     const ending = summary?.ending;
     const rows = [];
-    const references = new Set();
+    const referencedRows = new Set();
     let openingRow;
     for (const record of records.slice(headerIndex + 1)) {
       if (record.length !== order.length) throw new InvalidCsv('A BofA CSV row has the wrong number of columns.');
@@ -247,13 +254,17 @@
         rows.push({ postedDate, payee, amountMinor, balanceMinor });
       } else {
         const reference = cells[1].trim();
-        if (reference) {
-          if (!/^\d+$/.test(reference) || /^0+$/.test(reference) || references.has(reference))
-            throw new InvalidCsv('BofA CSV has an invalid or duplicate reference number.');
-          references.add(reference);
-        }
+        if (reference && (!/^\d+$/.test(reference) || /^0+$/.test(reference)))
+          throw new InvalidCsv('BofA CSV has an invalid reference number.');
         const address = cells[3].trim().replace(/\r\n?/g, '\n');
-        rows.push({ postedDate, payee, reference, address, amountMinor: bofaCents(cells[4]), cells });
+        const row = { postedDate, payee, reference, address, amountMinor: bofaCents(cells[4]), cells };
+        if (reference) {
+          const key = `${reference}:${bofaCardContent(row)}`;
+          if (referencedRows.has(key))
+            throw new InvalidCsv('BofA CSV repeats an identical row with the same reference number.');
+          referencedRows.add(key);
+        }
+        rows.push(row);
       }
     }
     const opening = confirmBofaSummary(summary, rows, openingRow);
@@ -1228,15 +1239,12 @@
         const response = await requestOk(ctx, this.buildDownloadRequest(account, from, to, id));
         if (!matchesCardFile(response, account.last4, end)) throw new Error("BofA card export has an unexpected account or period.");
         const text = await this.decodeResponse(await response.blob());
-        const cardId = bofaCardIds();
+        const cardId = bofaCardContentIds();
         for (const row of readBofaCsv(text, "card").rows) {
           if (row.postedDate < start || (end && row.postedDate > end))
             throw new Error("BofA card export has a posting outside its statement period.");
           const id = await cardId(row);
-          const seen = byId.get(id);
-          if (seen && (seen.postedDate !== row.postedDate || seen.payee !== row.payee || seen.amountMinor !== row.amountMinor))
-            throw new Error("BofA card exports disagree on a reference number.");
-          if (!seen) byId.set(id, row);
+          if (!byId.has(id)) byId.set(id, row);
         }
       }
       const rows = [...byId.values()].filter(({ postedDate }) => postedDate >= from && postedDate <= to)

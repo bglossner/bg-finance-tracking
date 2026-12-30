@@ -10,12 +10,19 @@ export const bofaCardColumns = ['posted date', 'reference number', 'payee', 'add
 const bofaOpening = /^beginning balance(?: as of (.+))?$/i;
 const bofaEnding = /^ending balance(?: as of (.+))?$/i;
 
-export function bofaCardIds() {
-  const nextId = fingerprintOccurrences('bofa:card:row');
-  /** @param {{reference: string, postedDate: string, amountMinor: number, payee: string, address: string}} row */
-  return async ({ reference, postedDate, amountMinor, payee, address }) => {
-    if (reference) return `bofa:card:${reference}`;
-    return nextId(await sha256Hex(JSON.stringify([postedDate, amountMinor, payee, address])));
+/** @typedef {{reference: string, postedDate: string, amountMinor: number, payee: string, address: string}} BofaCardRow */
+
+/** @param {BofaCardRow} row */
+function bofaCardContent({ postedDate, amountMinor, payee, address }) {
+  return JSON.stringify([postedDate, amountMinor, payee, address]);
+}
+
+export function bofaCardContentIds() {
+  const blankId = fingerprintOccurrences('bofa:card:row');
+  /** @param {BofaCardRow} row */
+  return async row => {
+    const hash = await sha256Hex(bofaCardContent(row));
+    return row.reference ? `bofa:card:${row.reference}:${hash}:1` : blankId(hash);
   };
 }
 
@@ -123,7 +130,7 @@ export function readBofaCsv(text, expectedFamily) {
   const summary = width ? bofaSummary(records.slice(1, headerIndex), width) : undefined;
   const ending = summary?.ending;
   const rows = [];
-  const references = new Set();
+  const referencedRows = new Set();
   let openingRow;
   for (const record of records.slice(headerIndex + 1)) {
     if (record.length !== order.length) throw new InvalidCsv('A BofA CSV row has the wrong number of columns.');
@@ -147,13 +154,17 @@ export function readBofaCsv(text, expectedFamily) {
       rows.push({ postedDate, payee, amountMinor, balanceMinor });
     } else {
       const reference = cells[1].trim();
-      if (reference) {
-        if (!/^\d+$/.test(reference) || /^0+$/.test(reference) || references.has(reference))
-          throw new InvalidCsv('BofA CSV has an invalid or duplicate reference number.');
-        references.add(reference);
-      }
+      if (reference && (!/^\d+$/.test(reference) || /^0+$/.test(reference)))
+        throw new InvalidCsv('BofA CSV has an invalid reference number.');
       const address = cells[3].trim().replace(/\r\n?/g, '\n');
-      rows.push({ postedDate, payee, reference, address, amountMinor: bofaCents(cells[4]), cells });
+      const row = { postedDate, payee, reference, address, amountMinor: bofaCents(cells[4]), cells };
+      if (reference) {
+        const key = `${reference}:${bofaCardContent(row)}`;
+        if (referencedRows.has(key))
+          throw new InvalidCsv('BofA CSV repeats an identical row with the same reference number.');
+        referencedRows.add(key);
+      }
+      rows.push(row);
     }
   }
   const opening = confirmBofaSummary(summary, rows, openingRow);

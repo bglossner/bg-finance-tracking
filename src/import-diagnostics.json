@@ -45,6 +45,7 @@
     "actualOpeningRange": "Actual opening amount exceeds the supported range.",
     "startingBalanceRange": "Starting balance exceeds the supported range.",
     "accountResolution": "The alias must resolve to exactly one open account in the selected budget.",
+    "ambiguousBofaCardReference": "A saved BofA card reference could not be matched safely. Check Actual and export all rows for that reference.",
     "actualRejected": "Actual rejected the import.",
     "legacyScan": "Inbox directory could not be scanned. Check its ownership and permissions.",
     "legacyPrepare": "A file could not be prepared and remains pending. Check file permissions and statement parser availability.",

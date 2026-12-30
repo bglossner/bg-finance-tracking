@@ -161,12 +161,21 @@ Card CSV has `Posted Date,Reference Number,Payee,Address,Amount`. The scrubbed
 sample has both signs, with more negatives than positives. The importer keeps
 the signs as supplied and expects purchases to be negative and payments and
 refunds positive. Confirm a known purchase and payment on the first signed-in
-export. Nonblank references must be nonzero digit strings unique within the file
-and keep the ID `bofa:card:<reference>`. Blank references use a SHA-256 hash of
-the normalized posted date, signed cents, payee and address, with a one-based
-occurrence number for identical blank rows. Export whole days in overlapping
-files so both files contain the same set of indistinguishable postings. Card
-balances are checked manually. The
+export. Nonblank references must be nonzero digit strings. Different rows can
+share a reference, such as a purchase and its fee. For a new reference, the
+largest absolute amount keeps `bofa:card:<reference>`, with the content hash
+breaking ties. Other charges use `bofa:card:<reference>:<sha256>:1`. The hash
+covers the normalized posted date, signed cents, payee, and address. Identical
+rows with the same nonblank reference are rejected.
+
+An existing bare ID stays with the matching row in Actual. This also protects
+an earlier fee-only import. Later overlaps reuse saved suffixed IDs. If the
+old row cannot be identified safely by date, amount and available imported
+payee, the import stops before writing. A legacy bare ID carries no address.
+Include both charges when overlapping exports could differ only by address.
+Blank references use the same hash with a one-based occurrence number for
+identical blank rows. Export whole days for consistent overlaps. Card balances
+are checked manually. The
 card CSV and statement picker expose no dated ledger balance, and the captured
 account overview's balance and deposit API balance fields do not establish one.
 

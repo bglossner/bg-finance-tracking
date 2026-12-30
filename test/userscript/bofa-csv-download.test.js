@@ -90,7 +90,7 @@ test('mounts only on the signed-in BofA overview with no privileged userscript a
     `// @match        ${origin}/accounts-home/`, `// @match        ${origin}/accounts-home/?*`,
   ]);
   assert.match(generated, /^\/\/ @grant\s+none$/m);
-  assert.match(generated, /^\/\/ @version\s+1\.1\.3$/m);
+  assert.match(generated, /^\/\/ @version\s+1\.1\.4$/m);
   assert.match(generated, /^\/\/ @noframes$/m);
   assert.doesNotMatch(generated, /^\/\/ @connect\b/m);
   assert.deepEqual(Array.from(bofaAdapter.origins), [origin]);
@@ -404,7 +404,7 @@ test('accepts query-string tokens and keeps blank reference occurrences when mer
     /statement periods are invalid/);
 });
 
-test('rejects a historical attachment for current activity or conflicting cross-period references', async () => {
+test('rejects a historical attachment for current activity', async () => {
   const { bofaAdapter } = load();
   const fetchCard = current => bofaAdapter.fetchDownload({ parseHtml, async request(spec) {
     if (isDetails(spec)) return new Response(html);
@@ -412,8 +412,29 @@ test('rejects a historical attachment for current activity or conflicting cross-
     return current;
   } }, card, from, to);
   await assert.rejects(fetchCard(cardResponse(cardHeader)), /unexpected account or period/);
-  const conflict = `${cardHeader}\n01/03/2026,000000000000002,Imaginary payment,,21.00`;
-  await assert.rejects(fetchCard(cardResponse(conflict, 'Current_0004.csv')), /disagree on a reference number/);
+});
+
+test('merges distinct charges sharing a reference and deduplicates normalized copies across periods', async () => {
+  const { bofaAdapter } = load();
+  const purchase = '01/03/2026,7,Imaginary purchase,Imaginary venue,-80.00';
+  const fee = '01/03/2026,7,Imaginary fee,Imaginary venue,-2.40';
+  const purchaseCopy = '1/3/2026,7, Imaginary purchase , Imaginary venue ,(80)';
+  for (const closed of [[purchase, fee], [purchase]]) {
+    const response = await bofaAdapter.fetchDownload({ parseHtml, async request(spec) {
+      if (isDetails(spec)) return new Response(html);
+      if (new URL(spec.path, origin).searchParams.get('stx') === 'fake-close-jan')
+        return cardResponse([cardHeader, ...closed].join('\n'));
+      return cardResponse([cardHeader, purchaseCopy, fee].join('\n'), 'Current_0004.csv');
+    } }, card, from, to);
+    const csv = await response.text();
+    assert.deepEqual(csv.trimEnd().split('\r\n').slice(1), [
+      '"01/03/2026","7","Imaginary purchase","Imaginary venue","-80.00"',
+      '"01/03/2026","7","Imaginary fee","Imaginary venue","-2.40"',
+    ]);
+    assert.deepEqual({ ...bofaAdapter.validateResponse(csv, card, from, to) }, { ok: true });
+  }
+  const identical = [cardHeader, purchase, purchaseCopy].join('\n');
+  assert.deepEqual({ ...bofaAdapter.validateResponse(identical, card, from, to) }, { ok: false, reason: 'not-csv' });
 });
 
 test('declines a card period if two closes share the same attachment month', async () => {

@@ -1,5 +1,5 @@
 import type { ImportRow } from '../actual.js';
-import { bofaCardIds, readBofaCsv } from './bofa-csv.js';
+import { bofaCardContentIds, readBofaCsv } from './bofa-csv.js';
 import { InvalidCsv } from './csv.js';
 import { fingerprintIds } from './fingerprint.js';
 import { runningStatementBalance, type BalanceRow } from './running-balance.js';
@@ -14,22 +14,39 @@ export const readBofaStatement: StatementReader<ImportRow> = async (contents, _e
     if (error instanceof TypeError) throw new InvalidStatement('BofA CSV is not valid UTF-8.');
     throw error;
   }
-  const cardId = bofaCardIds();
+  const cardContentId = bofaCardContentIds();
+  const primaryByReference = new Map<string, number>();
   const depositId = fingerprintIds('bofa:deposit');
   const balances = new Map<string, BalanceRow[]>();
   let latest: string | undefined;
   const rows: ImportRow[] = [];
   for (const row of statement.rows) {
-    const { postedDate, amountMinor, payee, balanceMinor } = row;
-    if (row.reference !== undefined) {
-      rows.push({ postedDate, amountMinor, payee, imported_id: await cardId(row) });
+    const { postedDate, amountMinor, payee } = row;
+    if ('reference' in row) {
+      const contentId = await cardContentId(row);
+      const transaction = { postedDate, amountMinor, payee, imported_id: contentId };
+      if (!row.reference) {
+        rows.push(transaction);
+        continue;
+      }
+      const referenceId = `bofa:card:${row.reference}`;
+      const previous = primaryByReference.get(referenceId);
+      const currentAmount = Math.abs(amountMinor);
+      if (previous === undefined || currentAmount > Math.abs(rows[previous].amountMinor) ||
+          (currentAmount === Math.abs(rows[previous].amountMinor) && contentId < rows[previous].imported_id)) {
+        primaryByReference.set(referenceId, rows.length);
+      }
+      rows.push({ ...transaction, bofaCardIdentity: { referenceId, contentId } });
       continue;
     }
     const sameDay = balances.get(postedDate) ?? [];
-    sameDay.push({ amountMinor, balance: balanceMinor ?? '' });
+    sameDay.push({ amountMinor, balance: row.balanceMinor ?? '' });
     balances.set(postedDate, sameDay);
     if (!latest || latest < postedDate) latest = postedDate;
     rows.push({ postedDate, amountMinor, payee, imported_id: depositId([postedDate, amountMinor, payee]) });
+  }
+  for (const [referenceId, index] of primaryByReference) {
+    rows[index] = { ...rows[index], imported_id: referenceId };
   }
   const { ending, opening } = statement;
   const asOf = ending?.asOf ?? latest;

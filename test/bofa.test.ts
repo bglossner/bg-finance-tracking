@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { importIntoActual, readStatementImportConfig } from '../src/actual.js';
 import { matchStatement, parseAccounts, readStatement, readStatementFile } from '../src/importers/reader-registry.js';
 import type { AccountFamily } from '../src/importers/source-adapter.js';
-import { runSingleStatement } from '../src/inbox.js';
+import { runInbox, runSingleStatement } from '../src/inbox.js';
 
 const depositHeader = 'Date,Description,Amount,Running Bal.';
 const cardHeader = 'Posted Date,Reference Number,Payee,Address,Amount';
 const parse = (text: string | Buffer, family?: AccountFamily) => readStatement(Buffer.from(text), '.csv', 'bofa', family);
 const fixture = (family: AccountFamily, overlap = false) => join('test/fixtures', `bofa-${family}-synthetic${overlap ? '-overlap' : ''}.csv`);
+const sharedReferenceFixture = join('test/fixtures', 'bofa-card-shared-reference-synthetic.csv');
 const routes = parseAccounts(JSON.stringify({
   deposit: { bank: 'bofa', family: 'deposit', actualAccount: 'Imaginary Deposit', last4: '0003', filename: 'BofA0003_Activity*.csv' },
   card: { bank: 'bofa', family: 'card', actualAccount: 'Imaginary Card', last4: '0004', filename: 'BofA0004_Activity*.csv' },
@@ -70,10 +71,35 @@ test('preserves card signs and opaque reference digits, with no statement balanc
   const raw = await readFile(fixture('card'), 'utf8');
   const { rows, balance } = await parse(raw);
   assert.equal(balance, undefined);
-  assert.deepEqual(rows, [
+  assert.deepEqual(rows.map(({ postedDate, payee, amountMinor, imported_id }) => ({ postedDate, payee, amountMinor, imported_id })), [
     { postedDate: '2026-01-02', payee: 'Imaginary Moon, "Supply"', amountMinor: -204000, imported_id: 'bofa:card:000000000000001' },
     { postedDate: '2026-01-03', payee: 'Imaginary payment', amountMinor: 2000, imported_id: 'bofa:card:000000000000002' },
   ]);
+});
+
+test('imports a purchase and fee with one reference without quarantining the card CSV', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bgfin-bofa-shared-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'inbox'), { mode: 0o700 });
+  const drop = join(root, 'inbox', 'BofA0004_Activity_synthetic.csv');
+  await writeFile(drop, await readFile(sharedReferenceFixture));
+  const old = new Date('2026-01-05T00:00:00Z');
+  await utimes(drop, old, old);
+  const imported: string[] = [];
+  assert.equal(await runInbox({
+    dataRoot: root, repository: process.cwd(), routes, cutoff: '2026-01-01', budgetIdentity: 'synthetic-budget',
+    now: new Date('2026-01-06T00:00:00Z'), minimumAgeSeconds: 10, staleDays: 10,
+    report() {}, warn() {},
+    async importRows(_account, rows) {
+      imported.push(...rows.map(row => row.imported_id));
+      return { added: rows.length, updated: 0 };
+    },
+  }), true);
+  const quarantine = join(root, 'quarantine');
+  const notes = (await readdir(quarantine)).filter(name => name.endsWith('.reason.txt'));
+  assert.deepEqual(await Promise.all(notes.map(name => readFile(join(quarantine, name), 'utf8'))), []);
+  const feeHash = createHash('sha256').update(JSON.stringify(['2026-01-03', -240, 'Imaginary trip fee', 'Imaginary venue'])).digest('hex');
+  assert.deepEqual(imported, [`bofa:card:7:${feeHash}:1`, 'bofa:card:7']);
 });
 
 test('assigns stable, distinct IDs to blank card references and preserves real ones', async () => {
@@ -103,9 +129,13 @@ test('assigns stable, distinct IDs to blank card references and preserves real o
 
 test('rejects malformed statements and unusable reference numbers with fixed messages', async () => {
   const card = await readFile(fixture('card'), 'utf8');
-  for (const bad of ['123e2', '=123', '000', ' 000000000000001 ']) {
-    await assert.rejects(parse(card.replace('000000000000002', bad)), /invalid or duplicate reference number/);
+  for (const bad of ['123e2', '=123', '000']) {
+    await assert.rejects(parse(card.replace('000000000000002', bad)), /invalid reference number/);
   }
+  await assert.rejects(parse([
+    cardHeader, '01/03/2026,7,Imaginary fee,Imaginary venue,-2.40',
+    '1/3/2026, 7, Imaginary fee , Imaginary venue ,(2.4)',
+  ].join('\n')), /identical row with the same reference number/);
   const deposit = await readFile(fixture('deposit'), 'utf8');
   for (const body of [
     'Date,Amount\n01/01/2026,24', deposit.replace('Ending balance as of', 'Unknown figure as of'),
@@ -116,6 +146,17 @@ test('rejects malformed statements and unusable reference numbers with fixed mes
     `${cardHeader}\n01/01/2026,000000000000001,"unclosed,,1`, `${cardHeader}\n01/01/2026,000000000000001,Imaginary,1`,
   ]) await assert.rejects(parse(body), /BofA CSV|CSV has an unclosed/);
   await assert.rejects(parse(Buffer.concat([Buffer.from(card), Buffer.of(0xff)])), /not valid UTF-8/);
+});
+
+test('chooses the same primary for equal absolute amounts when the input order changes', async () => {
+  const pair = [
+    '01/03/2026,8,Imaginary first charge,Imaginary venue,-3',
+    '01/03/2026,8,Imaginary second charge,Imaginary venue,-3',
+  ];
+  const forward = await parse([cardHeader, ...pair].join('\n'), 'card');
+  const reverse = await parse([cardHeader, ...pair.reverse()].join('\n'), 'card');
+  assert.deepEqual(forward.rows, [...reverse.rows].reverse());
+  assert.equal(forward.rows.filter(row => row.imported_id === 'bofa:card:8').length, 1);
 });
 
 test('rejects an incomplete deposit table when the summary totals or opening balance disagree', async () => {
@@ -189,6 +230,45 @@ test('Actual reconciles BofA deposits and deduplicates both layouts across repla
       const saved = await api.getTransactions(id, '', '');
       assert.equal(saved.filter(row => row.imported_id?.startsWith(`bofa:${family}:`)).length, family === 'deposit' ? 5 : 3);
     }
+
+    const shared = await readFile(sharedReferenceFixture, 'utf8');
+    const [, fee, purchase] = shared.trimEnd().split('\n');
+    const pair = await parse(shared, 'card');
+    const reversed = await parse([cardHeader, purchase, fee].join('\r\n'), 'card');
+    const purchaseOnly = await parse([cardHeader, purchase].join('\n'), 'card');
+    const feeOnly = await parse([cardHeader, fee].join('\n'), 'card');
+    const primaryId = 'bofa:card:7';
+    async function syntheticCardAccount(scenario: string) {
+      const id = await api.createAccount({ name: `Imaginary ${scenario}`, offbudget: false, closed: false });
+      const config = readStatementImportConfig({
+        ACTUAL_SERVER_URL: 'http://actual-server:5006', ACTUAL_SERVER_PASSWORD: 'fake',
+        ACTUAL_CACHE_DIR: '/actual-cache', ACTUAL_BUDGET_SYNC_ID: 'fake-budget',
+      }, id);
+      const importFile = (statement: typeof pair) => importIntoActual(offline, config, statement.rows, {
+        cutoff: '2026-01-01', setStartingBalance: false, skipTransactions: false,
+      });
+      return { id, importFile };
+    }
+    for (const [scenario, first] of [
+      ['Both first', undefined], ['Purchase first', purchaseOnly], ['Fee first', feeOnly],
+    ] as const) {
+      const { id, importFile } = await syntheticCardAccount(scenario);
+      if (first) assert.deepEqual(await importFile(first), { added: 1, updated: 0 });
+      assert.deepEqual(await importFile(pair), { added: first ? 1 : 2, updated: 0 });
+      for (const overlap of [pair, reversed, purchaseOnly, feeOnly]) {
+        assert.deepEqual(await importFile(overlap), { added: 0, updated: 0 });
+      }
+      const saved = (await api.getTransactions(id, '', '')).filter(row => row.imported_id?.startsWith(primaryId));
+      assert.equal(saved.length, 2);
+      assert.equal(saved.find(row => row.imported_id === primaryId)?.amount, scenario === 'Fee first' ? -240 : -8000);
+    }
+    const { id, importFile } = await syntheticCardAccount('Ambiguous prior');
+    const first = '01/03/2026,9,Imaginary same charge,Imaginary first address,-3';
+    const other = first.replace('first address', 'other address');
+    assert.deepEqual(await importFile(await parse([cardHeader, first].join('\n'), 'card')), { added: 1, updated: 0 });
+    await assert.rejects(importFile(await parse([cardHeader, first, other].join('\n'), 'card')), /BofA card reference could not be matched safely/);
+    const saved = (await api.getTransactions(id, '', '')).filter(row => row.imported_id?.startsWith('bofa:card:9'));
+    assert.deepEqual(saved.map(row => row.imported_id), ['bofa:card:9']);
   } finally {
     await api.shutdown();
   }

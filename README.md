@@ -172,7 +172,9 @@ An existing bare ID stays with the matching row in Actual. This also protects
 an earlier fee-only import. Later overlaps reuse saved suffixed IDs. If the
 old row cannot be identified safely by date, amount and available imported
 payee, the import stops before writing. A legacy bare ID carries no address.
-Include both charges when overlapping exports could differ only by address.
+An unseen charge alone could be a correction, so include both charges in
+the next export. If date, amount and payee all agree, a lone row cannot
+establish that its address differs from the saved row.
 Blank references use the same hash with a one-based occurrence number for
 identical blank rows. Export whole days for consistent overlaps. Card balances
 are checked manually. The

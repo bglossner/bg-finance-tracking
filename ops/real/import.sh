@@ -143,8 +143,11 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
     }
     /^[A-Za-z0-9_-]+: balance check: (matches|mismatch) as of [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ ||
     /^[A-Za-z0-9_-]+: balance check: skipped \((no valid LEDGERBAL|CSV has no statement balance)\)\.$/ ||
-    /^(1 file is|[1-9][0-9]* files are) too new to import yet\. Run again in [0-9]+s\.$/ ||
     /^[A-Za-z0-9_-]+: skipped pending: [0-9]+$/ { print }
+    /^(1 file is|[1-9][0-9]* files are) too new to import yet\. Run again in [0-9]+s\.$/ {
+        too_new += $1
+        print
+    }
     /^[A-Za-z0-9_-]+: to rebase, use --set-starting-balance [A-Za-z0-9_-]+ with a fresh statement containing a balance\.$/ {
         if ($1 == $6 ":") print
     }
@@ -163,8 +166,8 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
         }
     }
     END {
-        printf "files=%.0f duplicates=%.0f added=%.0f updated=%.0f skipped=%.0f stale=%.0f\n",
-            files, duplicates, added, updated, skipped, stale
+        printf "files=%.0f duplicates=%.0f added=%.0f updated=%.0f skipped=%.0f stale=%.0f too_new=%.0f\n",
+            files, duplicates, added, updated, skipped, stale, too_new
         for (i = 1; i <= count; i++) {
             print "Real budget: " reasons[i]
             if (reasons[i] == unreadable_image) print rebuild_job

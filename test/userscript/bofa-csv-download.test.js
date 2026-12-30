@@ -90,7 +90,7 @@ test('mounts only on the signed-in BofA overview with no privileged userscript a
     `// @match        ${origin}/accounts-home/`, `// @match        ${origin}/accounts-home/?*`,
   ]);
   assert.match(generated, /^\/\/ @grant\s+none$/m);
-  assert.match(generated, /^\/\/ @version\s+1\.1\.2$/m);
+  assert.match(generated, /^\/\/ @version\s+1\.1\.3$/m);
   assert.match(generated, /^\/\/ @noframes$/m);
   assert.doesNotMatch(generated, /^\/\/ @connect\b/m);
   assert.deepEqual(Array.from(bofaAdapter.origins), [origin]);

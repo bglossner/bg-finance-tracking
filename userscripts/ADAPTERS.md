@@ -2,7 +2,7 @@
 
 Each bank has one installable `.user.js` scoped to that bank's dashboard. `npm run build:userscripts` uses Node's standard library to concatenate the adapter's Tampermonkey header, [the shared core](core.js), and the adapter body inside one private scope. Commit the generated `.user.js` alongside its sources. Glossner can install it directly in Tampermonkey. The userscript tests check that regeneration yields the same bytes.
 
-The Chase script is version `1.1.0`. Its name, implicit namespace (the existing header omits `@namespace`), and exact dashboard match are preserved. A manual installation can be updated by replacing the source in the existing Tampermonkey editor entry and saving. The new version reads the existing dates on the same Chase origin.
+The Chase script is version `1.1.1`. Its name, implicit namespace (the existing header omits `@namespace`), and exact dashboard match are preserved. A manual installation can be updated by replacing the source in the existing Tampermonkey editor entry and saving. The new version reads the existing dates on the same Chase origin.
 
 ## Adapter interface
 

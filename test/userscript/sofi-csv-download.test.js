@@ -139,7 +139,7 @@ test('decodes the exact SoFi download as UTF-8 and rejects invalid bytes', async
 
 test('limits metadata and the browser entry point to the captured top-level HTTPS dashboard', () => {
   const metadata = generated.slice(0, generated.indexOf('// ==/UserScript=='));
-  assert.match(metadata, /^\/\/ @version\s+1\.0\.1$/m);
+  assert.match(metadata, /^\/\/ @version\s+1\.0\.2$/m);
   assert.deepEqual(metadata.match(/^\/\/ @(?:match|grant|noframes|connect|require).*$/gm), [
     '// @match        https://www.sofi.com/my/banking/accounts/', '// @grant        none', '// @noframes',
   ]);

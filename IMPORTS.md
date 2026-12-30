@@ -45,10 +45,11 @@ Actual account. Replace `XXXX`, `YYYY`, `ZZZZ` or `WWWW` in `last4` and
    ops/real/status.sh
    ```
 
-For example, `files=1 duplicates=0 added=2 updated=0 skipped=0 stale=0` means
+For example, `files=1 duplicates=0 added=2 updated=0 skipped=0 stale=0 too_new=0` means
 one file finished and two transactions were added. A replay can add zero.
 If a completed file is still too new, a successful run reports how many
-files are waiting and how long to wait before retrying. The age check uses
+files are waiting and how long to wait before retrying. The `too_new`
+summary counts those files even when `files=0`. The age check uses
 the file's last write time. A rename leaves that time intact.
 Completed files go to `intake/archive/<alias>/YYYY/`. Rejected files go to
 `intake/quarantine/` with a `.reason.txt` file. A rejected file can leave

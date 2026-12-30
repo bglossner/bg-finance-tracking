@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bank of America CSV downloads
 // @description  Download posted Bank of America activity as CSV from the signed-in account overview.
-// @version      1.1.2
+// @version      1.1.3
 // @match        https://secure.bankofamerica.com/accounts-home/
 // @match        https://secure.bankofamerica.com/accounts-home/?*
 // @grant        none
@@ -706,11 +706,13 @@
       details { background: #fff; border: 1px solid #a6b8c8; border-radius: .6rem; box-shadow: 0 4px 18px #112b4526; }
       summary { background: #064b83; color: #fff; font-weight: 650; cursor: pointer; padding: .65rem .9rem; border-radius: .5rem; }
       details[open] > summary { padding-right: 6rem; }
-      section { width: min(22rem, calc(100vw - 2rem)); max-height: min(72vh, 34rem); overflow: auto; padding: .9rem; }
+      section { width: min(28rem, calc(100vw - 2rem)); max-height: min(72vh, 34rem); overflow: auto; padding: .9rem; }
       fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
       article { padding: .75rem 0; border-top: 1px solid #d5dfe8; }
       h2 { margin: 0 0 .4rem; font-size: 1rem; }
       .dates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); gap: .5rem; margin-bottom: .55rem; }
+      .batch-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-bottom: .75rem; }
+      .batch-controls .dates { flex: 1 1 17.5rem; min-width: 0; margin-bottom: 0; }
       label { display: block; font-size: .86rem; font-weight: 550; }
       input { display: block; width: 100%; min-width: 0; margin-top: .15rem; }
       input, button { font: inherit; color: inherit; border: 1px solid #7e94a7; background: #fff; border-radius: .3rem; padding: .35rem .55rem; }
@@ -735,12 +737,23 @@
     refresh.setAttribute("aria-label", `Refresh ${label} accounts`);
     const allButton = button("Download all");
     allButton.className = "primary";
-    allButton.hidden = true;
+    const batchFrom = dateField("Start date", "", "");
+    const batchTo = dateField("End date", "", "");
+    const batchDates = element("div");
+    batchDates.className = "dates";
+    batchDates.append(batchFrom.label, batchTo.label);
+    const batchControls = element("div");
+    batchControls.className = "batch-controls";
+    batchControls.append(batchDates, allButton);
+    const batchFields = element("fieldset");
+    batchFields.setAttribute("aria-label", "Download all date range");
+    batchFields.hidden = true;
+    batchFields.append(batchControls);
     const status = element("p");
     status.setAttribute("role", "status");
     const fields = element("fieldset");
     const debugStatus = element("p");
-    panel.append(allButton, status, debugStatus, fields);
+    panel.append(batchFields, status, debugStatus, fields);
     disclosure.append(element("summary", `${label} ${format}`), panel);
     shadow.append(disclosure, refresh);
     document.body.append(host);
@@ -764,7 +777,7 @@
       dashboardVisit.abort();
       loading = loaded = false;
       rows.length = 0;
-      allButton.hidden = true;
+      batchFields.hidden = true;
       status.textContent = "";
       debugStatus.textContent = "";
       fields.replaceChildren();
@@ -780,15 +793,23 @@
       }
     }
 
-    async function run(selected) {
+    function applySharedRange() {
+      for (const row of rows) {
+        row.from.value = batchFrom.input.value;
+        row.to.value = batchTo.input.value;
+      }
+    }
+
+    async function run(selected, useSharedRange = false) {
       const visit = dashboardVisit.signal;
       if (busy || !isActive(visit)) return;
+      if (useSharedRange) applySharedRange();
       const requests = selected.map((row) => ({
         row,
         from: row.from.value,
         to: row.to.value,
       }));
-      busy = allButton.disabled = fields.disabled = refresh.disabled = true;
+      busy = batchFields.disabled = fields.disabled = refresh.disabled = true;
       status.textContent = `Requesting ${format} downloads…`;
       debugStatus.textContent = "";
       try {
@@ -826,7 +847,7 @@
           status.textContent =
             `Could not start the download. Reload the ${label} dashboard and try again.`;
       } finally {
-        busy = allButton.disabled = fields.disabled = refresh.disabled = false;
+        busy = batchFields.disabled = fields.disabled = refresh.disabled = false;
       }
     }
 
@@ -892,7 +913,10 @@
           rows.push(row);
           fields.append(article);
         }
-        allButton.hidden = rows.length === 0;
+        batchFrom.input.max = batchTo.input.max = today;
+        batchFrom.input.value = rows.map((row) => row.from.value).sort()[0] ?? "";
+        batchTo.input.value = today;
+        batchFields.hidden = rows.length === 0;
         status.textContent = rows.length
           ? ""
           : (adapter.emptyAccountsMessage ?? `${label} returned no eligible accounts.`);
@@ -914,7 +938,8 @@
       dashboardVisit = new AbortController();
       void loadAccounts();
     });
-    allButton.addEventListener("click", () => void run(rows));
+    for (const input of [batchFrom.input, batchTo.input]) input.addEventListener("input", applySharedRange);
+    allButton.addEventListener("click", () => void run(rows, true));
     disclosure.addEventListener("toggle", () => void loadAccounts());
     window.navigation?.addEventListener("currententrychange", syncPanelVisibility);
     window.addEventListener("popstate", syncPanelVisibility);

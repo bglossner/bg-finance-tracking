@@ -126,6 +126,7 @@ test('Chase refreshes its token against current accounts before building a downl
 
 test('generated Chase metadata preserves its installation identity and dashboard scope', () => {
   const metadata = generated.slice(0, generated.indexOf('// ==/UserScript=='));
+  assert.match(metadata, /^\/\/ @version\s+1\.1\.1$/m);
   const directives = metadata.match(/^\/\/ @(?!version\s).*$/gm);
   assert.deepEqual(directives, [
     '// @name         Chase QFX downloads',

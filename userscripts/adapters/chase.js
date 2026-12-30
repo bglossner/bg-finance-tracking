@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chase QFX downloads
 // @description  Download Chase activity as QFX from the signed-in dashboard.
-// @version      1.1.0
+// @version      1.1.1
 // @match        https://secure.chase.com/web/auth/dashboard
 // @grant        none
 // @noframes

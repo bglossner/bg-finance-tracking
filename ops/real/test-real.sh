@@ -160,7 +160,7 @@ refuse 'Use a different actualAccount' "$ops_real/import.sh"
 sed -i '/chase-card/s/checking-id/card-id/' "$accounts"
 (
     cd "$TEST_ROOT"
-    [[ $("$ops_real/import.sh") == 'files=1 duplicates=0 added=2 updated=0 skipped=0 stale=1' ]]
+    [[ $("$ops_real/import.sh") == 'files=1 duplicates=0 added=2 updated=0 skipped=0 stale=1 too_new=0' ]]
     [[ ! -e INJECTION ]]
     refuse 'Import failed (exit 9)' env TEST_JOB_STATUS=9 "$ops_real/import.sh"
 )
@@ -184,10 +184,12 @@ if bad_image=$(TEST_JOB_CAPABILITY=unreadable-app "$ops_real/import.sh" 2>&1) ||
     (( diagnostic_failures += 1 ))
 fi
 
+zero_counts='files=0 duplicates=0 added=0 updated=0 skipped=0 stale=0'
+empty_summary="$zero_counts too_new=0"
 check_failure_reason() {
     local stderr=$1 reason=$2 output
     if output=$(TEST_JOB_DIAGNOSTIC="$stderr" "$ops_real/import.sh" 2>&1) ||
-        [[ $output != $'files=0 duplicates=0 added=0 updated=0 skipped=0 stale=0\n'"Real budget: $reason" ]]; then
+        [[ $output != "$empty_summary"$'\n'"Real budget: $reason" ]]; then
         printf 'FAIL expected fixed failure reason: %s\n%s\n' "$reason" "$output" >&2
         (( diagnostic_failures += 1 ))
     fi
@@ -226,11 +228,10 @@ check_failure_reason "Error: EACCES: permission denied, open '/intake/private-fi
 rm -- "${waiting[@]}"
 check_failure_reason 'FAKE_PRIVATE: Starting balance is ambiguous. Keep one standalone opening transaction before retrying.' \
     'Starting balance is ambiguous. Keep one standalone opening transaction before retrying.'
-empty_summary='files=0 duplicates=0 added=0 updated=0 skipped=0 stale=0'
 age_failures=0
 for notice in '1 file is too new to import yet. Run again in 9s.' '3 files are too new to import yet. Run again in 2s.'; do
     if age_output=$(TEST_JOB_DIAGNOSTIC="$notice"$'\n'"$notice FAKE_PRIVATE.csv" TEST_JOB_STATUS=0 \
-        "$ops_real/import.sh" 2>&1) && [[ $age_output == "$notice"$'\n'"$empty_summary" ]]; then
+        "$ops_real/import.sh" 2>&1) && [[ $age_output == "$notice"$'\n'"$zero_counts too_new=${notice%% *}" ]]; then
         continue
     fi
     printf 'FAIL expected one age notice and a successful run\n%s\n' "$age_output" >&2

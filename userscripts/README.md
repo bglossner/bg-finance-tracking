@@ -6,17 +6,18 @@
 2. Open **Tampermonkey → Create a new script**. Replace the editor contents with the entire [Chase QFX userscript](chase-qfx-download.user.js) and save with **Ctrl+S**. Check that the script is enabled. If Chrome or Edge shows an **Allow User Scripts** toggle for Tampermonkey under the extension's details, turn it on.
 3. Glossner signs in to Chase personally, completing any verification in the browser. Open or reload the signed-in accounts dashboard and select **Chase QFX** at the lower right. The script uses the existing page session and starts account lookup when glossner opens the panel.
 
-Chase `1.1.0` updates the existing Tampermonkey entry. For a manual installation, replace the source in that entry and save. See [Bank userscript adapters](ADAPTERS.md) for generation and the next-bank checklist.
+Chase `1.1.1` updates the existing Tampermonkey entry. For a manual installation, replace the source in that entry and save. See [Bank userscript adapters](ADAPTERS.md) for generation and the next-bank checklist.
 
 ## Download activity
 
-- Each row shows the account type and its last four digits. Set the **Start date** and **End date** for each account. On first use the panel starts 30 days ago. On a new dashboard load it starts three days before the most recent end date confirmed for that account. The end date defaults to today.
+- Each row shows the account type and its last four digits. Use its **Start date** and **End date** for a single download. A row starts 30 days ago on first use. On a new dashboard load it starts three days before the most recent end date confirmed for that account. The end date defaults to today.
+- For all accounts, use the dates beside **Download all**. The shared range starts at the earliest account's default start date and ends today. Editing the shared dates copies them to every row. Editing a row afterward affects that row's download button. Clicking **Download all** copies the shared dates to every row and uses them for the batch. A refusal appears on the affected row while the remaining downloads continue.
 - For an initial import, set the start to the history cutoff from the Windows guide. For regular imports, check the importer’s next export date as well. It tracks imported transactions, while the panel tracks requested download coverage.
-- Use **Download QFX** for one account or **Download all** for each row’s dates in sequence. Request failures get one retry. Check the browser’s download list for every expected file, then select **Confirm file saved** for each completed file. Chrome or Edge may ask whether Chase can save multiple files. If a file is missing or the browser canceled it, repeat that account’s date range before confirming.
+- Check the browser’s download list for every expected file, then select **Confirm file saved** for each completed file. Each account records its own confirmed end date. Request failures get one retry. Chrome or Edge may ask whether Chase can save multiple files. If a file is missing or the browser canceled it, repeat that account’s date range before confirming.
 - Select **Refresh** in the blue header to restart account lookup, fetch fresh session data, and rebuild the rows from their saved dates. Refresh clears edits and unconfirmed downloads from the panel. It is disabled during a download batch.
 - Files go to the browser’s normal download location, usually Windows **Downloads**, or the folder chosen in the browser prompt. Move only finished `.QFX` files into the private WSL importer inbox using the copy and rename steps in [Windows setup, section 6](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly). The `Chase<last4>_Activity_<start>_<end>.QFX` names fit the Windows template’s `ChaseXXXX_Activity*.[qQ][fF][xX]` globs after setting each account’s last four digits in the private mapping.
 
-The script stores only end dates in Chase-origin browser local storage under keys derived from SHA-256 hashes of account IDs. Version `1.1.0` carries the saved dates forward into the Chase adapter’s storage keys. Refresh or reload the dashboard to see updated defaults. The script requests a fresh session token from Chase for each download attempt and uses it in that request. Files are handed to the browser locally.
+The script stores only end dates in Chase-origin browser local storage under keys derived from SHA-256 hashes of account IDs. The adapter carries forward previously saved dates. Refresh or reload the dashboard to see updated defaults. The script requests a fresh session token from Chase for each download attempt and uses it in that request. Files are handed to the browser locally.
 
 ## Download messages
 
@@ -34,11 +35,11 @@ The acquisition research found that Chase documents approved, consented access f
 
 1. Open **Tampermonkey → Create a new script**. Paste the full [SoFi CSV userscript](sofi-csv-download.user.js) and save with **Ctrl+S**. Confirm that the script is enabled.
 2. Glossner signs in to SoFi and opens the [SoFi banking accounts dashboard](https://www.sofi.com/my/banking/accounts/). Open **SoFi CSV** at the lower right to see masked checking and savings accounts.
-3. Choose the date range for each account, covering whole days. Use **Download CSV** or **Download all**. Check Downloads for `SoFi<last4>_Activity_<from>_<to>.csv` before selecting **Confirm file saved**. A valid header without rows displays **No transactions in this date range**.
+3. Choose a whole-day range beside **Download all**, or use a row's dates and **Download CSV** for one account. Check Downloads for `SoFi<last4>_Activity_<from>_<to>.csv` before selecting **Confirm file saved**. A valid header without rows displays **No transactions in this date range**.
 4. Add a private alias with `"bank": "sofi"` per account. Copy completed CSVs to the inbox, wait for the configured minimum file age, and run `ops/real/import.sh` in WSL. Check `skipped pending` and the latest posted balance result. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
 For an existing installation, replace the source in the same Tampermonkey entry
-with version `1.0.1` and save.
+with version `1.0.2` and save.
 
 The script reads the dashboard's Apollo state from a detached HTML document.
 The captured layout exposes no account-specific DOM attributes. It locates the
@@ -54,11 +55,11 @@ storage, indexed by an account hash.
 
 1. Open **Tampermonkey → Create a new script**. Paste the full [Bank of America CSV userscript](bofa-csv-download.user.js), save with **Ctrl+S**, and make sure it is enabled.
 2. Glossner signs in and opens the [Bank of America account overview](https://secure.bankofamerica.com/accounts-home/). Open **Bank of America CSV** at the lower right. Confirm the account type and masked suffix.
-3. Set the inclusive range from the importer's next export date. Select **Download CSV** or **Download all**. Check Downloads for `BofA<last4>_Activity_<from>_<to>.csv` before selecting **Confirm file saved**. A valid empty range displays **No transactions in this date range**.
+3. Set the inclusive range from the importer's next export date. Use the dates beside **Download all** for a batch, or a row's dates and **Download CSV** for one account. Check Downloads for `BofA<last4>_Activity_<from>_<to>.csv` before selecting **Confirm file saved**. A valid empty range displays **No transactions in this date range**.
 4. Configure a private `"bank": "bofa"` alias for each account with the matching `deposit` or `card` family. Drop completed files into the inbox and run `ops/real/import.sh`. Check the balance result for deposits and reconcile cards manually. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
 For an existing installation, replace the source in the same Tampermonkey entry
-with version `1.1.2` and save. Confirmed dates carry forward.
+with version `1.1.3` and save. Confirmed dates carry forward.
 
 The script follows BofA deposit activity pages and writes completed postings
 and their running balances in the selected date range. It verifies newest-first

@@ -166,19 +166,22 @@ For an existing setup, rebuild `bgfin-job:real` from the updated checkout before
 4. Download and drop the first Chase QFX, SoFi CSV or BofA CSV for each account using the weekly routine below, starting from the cutoff date, inclusive. Optionally preview a single statement offline inside Ubuntu. Run `ops/real/import.sh` and look for `balance check: matches as of` for files that include a statement balance. BofA cards report a skipped check and need manual reconciliation. Review pending or quarantined files before advancing the export window. [Single-file preview](README.md#real-budget-setup-glossner)
 
 5. To correct an existing account, open the updated checkout in Ubuntu and
-   rebuild the import image. Download a fresh statement with a valid balance for the intended account and
-   drop it using section 6. Wait for the configured minimum file age, then
-   run the reset for the alias. Repeat for the card with `chase-card`.
+   rebuild the import image. Drop a fresh statement with a valid balance for each
+   selected alias using section 6. Wait for the configured minimum age, then list
+   each alias once in the same run.
 
    ```bash
    cd "$HOME/github/bg-finance-tracking"
    export BGFIN_REAL_ROOT="$HOME/.local/share/bg-finance-tracking/real"
    docker --host unix:///var/run/docker.sock build --tag bgfin-job:real -f ops/docker/Dockerfile.job .
-   ops/real/import.sh --set-starting-balance chase-checking
+   ops/real/import.sh --set-starting-balance chase-checking --set-starting-balance chase-card
    ```
 
    Expect `balance check: matches as of <date>`. An ambiguous starting balance
    requires reviewing the opening transactions in Actual before retrying.
+   To use fresh balances across all accounts, run `ops/real/import.sh --set-starting-balance-all`
+   on its own. It skips an alias if this run has no balance file or the newest
+   balance is older than the latest transaction. [Reset options](IMPORTS.md#reset-starting-balances)
 
 ## 6. Drop bank exports weekly
 

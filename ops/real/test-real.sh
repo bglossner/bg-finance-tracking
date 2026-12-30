@@ -55,6 +55,7 @@ case "$1 $2" in
         if [[ " $* " == *' --network none '* ]]; then
             [[ " $* " == *" --workdir / --entrypoint node $fake_image_id "* &&
                 " $* " != *' --mount '* && " $* " != *' --env '* ]]
+            if [[ -n ${TEST_RESET_MODE-} ]]; then [[ ${*: -1} == 1 ]]; fi
             printf '%s\n' "${TEST_JOB_CAPABILITY:-supports-bank-csv}"
             exit 0
         fi
@@ -80,6 +81,17 @@ case "$1 $2" in
                 'chase-card: balance check: matches as of 2026-01-02' \
                 'chase-card: balance check: off by -456.78 as of 2026-01-02 private trailing text'
         fi
+        case "${TEST_RESET_MODE-}" in
+            selected)
+                [[ "${*: -4}" == '--set-starting-balance chase-checking --set-starting-balance chase-card' ]]
+                printf '%s\n' 'chase-checking: starting balance: reset' 'chase-card: starting balance: reset' ;;
+            all)
+                [[ ${*: -1} == '--set-starting-balance-all' ]]
+                printf '%s\n' 'chase-checking: starting balance: reset' \
+                    'chase-card: starting balance: skipped (balance older than latest transaction)' \
+                    'sofi-checking: starting balance: skipped (no statement balance)' \
+                    'chase-card: starting balance: reset FAKE_PRIVATE' ;;
+        esac
         printf '%s\n' 'synthetic: 1 files processed (0 duplicates), 2 added, 0 updated, 0 skipped, latest posted: 2026-01-01, next export from: 2025-12-29' \
             'synthetic: account is stale.' 'FAKE_PRIVATE raw diagnostic'
         exit "${TEST_JOB_STATUS:-0}" ;;
@@ -195,7 +207,7 @@ check_failure_reason() {
     fi
 }
 
-for reason in 'Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]' \
+for reason in 'Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS ... | --set-starting-balance-all]' \
     'Set BGFIN_HISTORY_CUTOFF to a valid YYYY-MM-DD date (years 1000–9999).' 'Inbox import lock is held.' \
     'Set ACTUAL_BUDGET_SYNC_ID.' 'Set ACTUAL_SERVER_URL to a valid HTTP or HTTPS URL.' \
     'BGFIN_DATA_DIR must be outside the repository.' \
@@ -261,6 +273,33 @@ printf 'PASS fixed intake failure reasons and stale-image diagnostics\n'
 
 refuse 'Unknown account alias for --set-starting-balance' "$ops_real/import.sh" --set-starting-balance unknown
 refuse 'Usage: import.sh' "$ops_real/import.sh" --set-starting-balance
+refuse 'Unknown account alias for --set-starting-balance' "$ops_real/import.sh" \
+    --set-starting-balance chase-checking --set-starting-balance unknown
+refuse 'Duplicate account alias for --set-starting-balance.' "$ops_real/import.sh" \
+    --set-starting-balance chase-checking --set-starting-balance chase-checking
+refuse 'Choose --set-starting-balance-all or --set-starting-balance ALIAS.' "$ops_real/import.sh" \
+    --set-starting-balance-all --set-starting-balance chase-checking
+refuse 'Choose --set-starting-balance-all or --set-starting-balance ALIAS.' "$ops_real/import.sh" \
+    --set-starting-balance chase-checking --set-starting-balance-all
+mounted_runs=$(grep -c '^mounted-job$' "$TEST_ROOT/docker-calls" || :)
+for args in all selected; do
+    reset_flags=(--set-starting-balance-all)
+    if [[ $args == selected ]]; then
+        reset_flags=(--set-starting-balance chase-checking --set-starting-balance chase-card)
+    fi
+    if old_reset=$(TEST_RESET_MODE="$args" TEST_JOB_CAPABILITY=missing-batch-reset \
+        "$ops_real/import.sh" "${reset_flags[@]}" 2>&1); then exit 1; fi
+    [[ $old_reset == $'Real budget: Rebuild the job image to reset several starting balances.\n'"$rebuild" ]]
+done
+[[ $(grep -c '^mounted-job$' "$TEST_ROOT/docker-calls" || :) == "$mounted_runs" ]]
+output=$(TEST_RESET_MODE=selected "$ops_real/import.sh" --set-starting-balance chase-checking --set-starting-balance chase-card)
+grep -Fxq 'chase-checking: starting balance: reset' <<< "$output"
+grep -Fxq 'chase-card: starting balance: reset' <<< "$output"
+output=$(TEST_RESET_MODE=all "$ops_real/import.sh" --set-starting-balance-all)
+grep -Fxq 'chase-checking: starting balance: reset' <<< "$output"
+grep -Fxq 'chase-card: starting balance: skipped (balance older than latest transaction)' <<< "$output"
+grep -Fxq 'sofi-checking: starting balance: skipped (no statement balance)' <<< "$output"
+[[ $output != *FAKE_PRIVATE* ]]
 output=$(TEST_BALANCE_LINES=1 "$ops_real/import.sh" --set-starting-balance chase-checking)
 [[ $output == *'chase-checking: balance check: mismatch as of 2026-01-02'* ]]
 [[ $output == *'chase-checking: to rebase, use --set-starting-balance chase-checking with a fresh statement containing a balance.'* ]]

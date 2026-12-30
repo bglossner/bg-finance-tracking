@@ -281,6 +281,62 @@ test('rebases only the selected alias using its newest ledger, including an exac
   assert.equal(state.get('checking')?.importedHashes.length, 2);
   assert.equal(await runInbox({ ...env.options, setStartingBalance: 'checking' }), false);
   assert.ok(env.warnings.some(message => message.includes('starting balance was not set')));
+
+  checks.length = 0;
+  await env.drop('checking-newest.qfx', checking);
+  await env.drop('card-current.qfx', card);
+  assert.equal(await runInbox({ ...env.options, setStartingBalance: ['checking', 'card'] }), true);
+  assert.deepEqual(checks.map(({ account, set }) => [account, set]), [
+    ['Synthetic Checking', true], ['Synthetic Card', true],
+  ]);
+  assert.ok(env.reports.includes('checking: starting balance: reset'));
+  assert.ok(env.reports.includes('card: starting balance: reset'));
+});
+
+test('conditional reset-all picks the newest balance and carries dates from earlier jobs', async t => {
+  const env = await setup(t);
+  const configured = parseAccounts(JSON.stringify({
+    checking: { actualAccount: 'Synthetic Checking', last4: '1234', filename: 'checking-*' },
+    card: { actualAccount: 'Synthetic Card', last4: '5678', filename: 'card-*' },
+    bofa: { bank: 'bofa', family: 'card', actualAccount: 'Imaginary BofA', last4: '0004', filename: 'bofa*.csv' },
+    empty: { actualAccount: 'Imaginary Empty', last4: '0005', filename: 'empty*' },
+  }));
+  const checking = await fixture('checking-synthetic.qfx');
+  const older = checking.toString().replace('<DTASOF>20260102</LEDGERBAL>', '<DTASOF>20260101</LEDGERBAL>')
+    .replaceAll('<DTPOSTED>20260101', '<DTPOSTED>20260107');
+  await env.drop('checking-renewed.qfx', checking);
+  await env.drop('checking-later-row-older-balance.qfx', older);
+  await env.drop('card-current.qfx', await fixture('card-synthetic.qfx'));
+  await env.drop('bofa-card.csv', await fixture('bofa-card-synthetic.csv'));
+  const checks: unknown[][] = [];
+  assert.equal(await runInbox({ ...env.options, routes: configured, setStartingBalanceAll: true,
+    async importRows(account, _rows, statement) {
+      checks.push([account, statement.setStartingBalance, statement.balance?.asOf, statement.resetIfCurrent]);
+      return { added: 1, updated: 0, ...(statement.resetIfCurrent &&
+        { startingBalanceReset: account === 'Synthetic Checking' ? 'stale' : 'reset' }) };
+    },
+  }), true);
+  assert.deepEqual(checks, [
+    ['Synthetic Checking', false, '2026-01-01', undefined],
+    ['Synthetic Checking', true, '2026-01-02', { latestPostedDate: '2026-01-07' }],
+    ['Synthetic Card', true, '2026-01-02', { latestPostedDate: undefined }],
+    ['Imaginary BofA', false, undefined, undefined],
+  ]);
+  assert.deepEqual(env.reports.filter(line => line.includes('starting balance:')), [
+    'checking: starting balance: skipped (balance older than latest transaction)',
+    'card: starting balance: reset',
+    'bofa: starting balance: skipped (no statement balance)',
+    'empty: starting balance: skipped (no statement balance)',
+  ]);
+});
+
+test('rejects conflicting, duplicate or unknown reset selections before claiming files', async t => {
+  const env = await setup(t);
+  await env.drop('checking-waiting.qfx', await fixture('checking-synthetic.qfx'));
+  await assert.rejects(runInbox({ ...env.options, setStartingBalanceAll: true, setStartingBalance: ['checking'] }), /Choose --set-starting-balance-all/);
+  await assert.rejects(runInbox({ ...env.options, setStartingBalance: ['checking', 'checking'] }), /Duplicate account alias/);
+  await assert.rejects(runInbox({ ...env.options, setStartingBalance: ['checking', 'unknown'] }), /Unknown account alias/);
+  assert.deepEqual(await readdir(env.inbox), ['checking-waiting.qfx']);
 });
 
 test('continues other accounts after an ambiguous failure and advances only successful checkpoints', async t => {

@@ -17,7 +17,12 @@ function integerSetting(key: 'BGFIN_MIN_FILE_AGE_SECONDS' | 'BGFIN_STALE_DAYS', 
 async function main() {
   let values;
   try {
-    ({ values } = parseArgs({ options: { 'qfx-only': { type: 'boolean' }, 'qfx-or-bank-csv': { type: 'boolean' }, 'set-starting-balance': { type: 'string' } } }));
+    ({ values } = parseArgs({ options: {
+      'qfx-only': { type: 'boolean' },
+      'qfx-or-bank-csv': { type: 'boolean' },
+      'set-starting-balance': { type: 'string', multiple: true },
+      'set-starting-balance-all': { type: 'boolean' },
+    } }));
   } catch {
     throw new ImportFailure('usage');
   }
@@ -38,6 +43,7 @@ async function main() {
   };
   const complete = await quietActual(() => runInbox({
     ...options, report, warn, setStartingBalance: values['set-starting-balance'],
+    setStartingBalanceAll: values['set-starting-balance-all'],
     showBalanceDifference: process.stdout.isTTY,
     acceptedExtensions: values['qfx-only'] ? ['.qfx'] : values['qfx-or-bank-csv'] ? ['.qfx', '.csv'] : undefined,
     acceptReader: values['qfx-or-bank-csv'] ? (bank, extension) => bank !== 'chase' || extension !== '.csv' : undefined,

@@ -1,12 +1,15 @@
 {
   "failures": {
     "unreadableImage": "The job image is not readable by your user. Rebuild it:",
-    "usage": "Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]",
+    "usage": "Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS ... | --set-starting-balance-all]",
+    "legacyUsage": "Usage: inbox-cli.js [--qfx-only | --qfx-or-bank-csv] [--set-starting-balance ALIAS]",
     "readAccounts": "Cannot read accounts configuration. Set BGFIN_ACCOUNTS_FILE or create config/accounts.json.",
     "invalidAccounts": "Invalid accounts configuration. Expected aliases with actualAccount, last4, filename, an optional supported bank and an optional BofA family (deposit or card).",
     "missingAliases": "Configure at least one account alias.",
     "invalidAliases": "Configure at least one alias using letters, digits, underscores or hyphens.",
     "unknownResetAlias": "Unknown account alias for --set-starting-balance.",
+    "duplicateResetAlias": "Duplicate account alias for --set-starting-balance.",
+    "conflictingResetFlags": "Choose --set-starting-balance-all or --set-starting-balance ALIAS.",
     "missingDataRoot": "Set BGFIN_DATA_DIR to a private data root outside the repository.",
     "invalidCutoff": "Set BGFIN_HISTORY_CUTOFF to a valid YYYY-MM-DD date (years 1000–9999).",
     "invalidMinimumAge": "Set BGFIN_MIN_FILE_AGE_SECONDS to a nonnegative integer.",

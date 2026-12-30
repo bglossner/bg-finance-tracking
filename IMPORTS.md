@@ -63,11 +63,24 @@ Include those dates in a later export after they post. A pending-only SoFi
 file or empty BofA file with no balance can archive without advancing the
 latest posted date.
 
+## Reset starting balances
+
 The first successful file with a valid balance sets the starting balance if
 there is no saved checkpoint. Look for `<alias>: balance check: matches as of YYYY-MM-DD`.
-A mismatch still imports the file. If a balance-free first import already
-created a checkpoint, or the starting balance needs correction, drop a fresh
-statement with a valid balance and run `ops/real/import.sh --set-starting-balance <alias>`.
+A mismatch still imports the file. For an existing account, drop a fresh
+statement with a balance. Repeat the flag to reset several selected aliases.
+
+```sh
+ops/real/import.sh --set-starting-balance chase-checking --set-starting-balance chase-card
+```
+
+Alternatively use `ops/real/import.sh --set-starting-balance-all` on its own.
+For each alias, this uses the newest balance in the current run after its
+other files import. The balance date must reach the latest transaction date
+in Actual and the rows imported in this run. It prints a reset or skip reason
+for each account. This mode skips older balances and accounts without a
+balance-bearing file.
+
 For BofA cards, enter or reconcile the opening balance in Actual. Their CSV has
 no statement balance. For BofA card rows without references, export whole days
 in overlapping files so identical same-day rows can be counted consistently.
@@ -93,10 +106,13 @@ Import failure messages begin with `Real budget:`.
 | `Real budget: Set each last4 to four digits in a valid config/accounts.json.` · `Set each actualAccount in config/accounts.json before importing.` · `Use a different actualAccount for each alias in config/accounts.json.` | Correct the private mapping using the example above. |
 | `Real budget: Cannot query the local Docker daemon.` · `Run setup.sh to start the real Actual server.` · `Expected one Actual server in the real Compose project.` · `Cannot inspect the real Actual server.` · `The real Actual server belongs to a different data root.` · `The real Actual server must be on the real Docker network.` | Start local Docker and check access to its socket. Check status with the root from setup. Follow the [setup guide](WINDOWS_SETUP.md) if the server is absent or stopped. |
 | `Rebuild the job image to enable bank CSV imports.` | Run the printed build command from the checkout, then run `ops/real/import.sh` again. The image lacks the required CSV option. |
+| `Rebuild the job image to reset several starting balances.` | Run the printed build command before retrying a multi-account reset. |
 | `The job image is not readable by your user. Rebuild it:` · `Cannot read package config /app/package.json: permission denied.` | Rebuild using the command above and retry the import. The old wrapper could show only `Import failed (exit 1)` for this first-run error. The updated build handles owner-only checkouts without a checkout `chmod`. |
 | `Cannot inspect the job image. Check Docker and the local job image.` · `Could not check bank CSV support in the job image. Check Docker and the local job image.` | Check access to local Docker and run the build command above to make sure `bgfin-job:real` exists and can start. |
-| `Real budget: Drop-folder intake has no dry-run mode. See Real budget setup in README.md for single-file validation.` · `Usage: import.sh [--set-starting-balance ALIAS] (set BGFIN_REAL_ROOT).` · `Unknown account alias for --set-starting-balance.` | Run the wrapper with no arguments for a normal import. Use a configured alias for a reset. See the [single-file preview](README.md#real-budget-setup-glossner) for dry runs. |
-| `Usage: inbox-cli.js [--qfx-only \| --qfx-or-bank-csv] [--set-starting-balance ALIAS]` | Run `ops/real/import.sh` with no arguments for a normal import. Rebuild the job image if the wrapper and image came from different checkouts. |
+| `Real budget: Drop-folder intake has no dry-run mode. See Real budget setup in README.md for single-file validation.` · `Usage: import.sh [--set-starting-balance ALIAS ... \| --set-starting-balance-all] (set BGFIN_REAL_ROOT).` | Run the wrapper with no arguments for a normal import. See the [single-file preview](README.md#real-budget-setup-glossner) for dry runs. |
+| `Unknown account alias for --set-starting-balance.` · `Duplicate account alias for --set-starting-balance.` · `Choose --set-starting-balance-all or --set-starting-balance ALIAS.` | Specify each configured alias at most once or use the all-accounts option on its own. |
+| `Usage: inbox-cli.js [--qfx-only \| --qfx-or-bank-csv] [--set-starting-balance ALIAS ... \| --set-starting-balance-all]` | Run `ops/real/import.sh` with no arguments for a normal import. Rebuild the job image if the wrapper and image came from different checkouts. |
+| `Usage: inbox-cli.js [--qfx-only \| --qfx-or-bank-csv] [--set-starting-balance ALIAS]` | This usage is from an older job image. Rebuild before using multi-account resets. |
 | `Set ACTUAL_SERVER_URL.` · `Set ACTUAL_SERVER_URL to a valid HTTP or HTTPS URL.` | Use `ACTUAL_SERVER_URL=http://actual-server:5006` in the private env file. |
 | `Set ACTUAL_SERVER_PASSWORD.` · `Set ACTUAL_BUDGET_SYNC_ID.` · `Set ACTUAL_CACHE_DIR.` | Re-enter the password or Sync ID locally. Use plain text without invisible characters. The wrapper sets the cache automatically. Rebuild if it is missing. |
 | `Set BGFIN_DATA_DIR to a private data root outside the repository.` · `BGFIN_DATA_DIR must use an absolute path with an existing, canonical parent.` · `BGFIN_DATA_DIR must be outside the repository.` | Use the dedicated WSL root from setup and the supplied wrapper. Its job mounts intake at `/intake`, outside the container checkout. |

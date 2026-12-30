@@ -24,10 +24,11 @@ interface ImportOptions {
   warn: (message: string) => void;
   showBalanceDifference?: boolean;
   importRows: (account: string, rows: ImportRow[], statement: StatementImport) => Promise<ImportResult>;
-  setStartingBalance?: string;
 }
 
 interface Options extends ImportOptions {
+  setStartingBalance?: string | readonly string[];
+  setStartingBalanceAll?: boolean;
   minimumAgeSeconds: number;
   staleDays: number;
   acceptedExtensions?: readonly StatementExtension[];
@@ -253,9 +254,6 @@ async function withAccounts<T>(options: ImportOptions, run: (
   if (!options.routes.size || [...options.routes.keys()].some(alias => !safeAlias.test(alias))) {
     throw new ImportFailure('invalidAliases');
   }
-  if (options.setStartingBalance !== undefined && !options.routes.has(options.setStartingBalance)) {
-    throw new ImportFailure('unknownResetAlias');
-  }
   const now = options.now ?? new Date();
   const root = await atImportStage('intakeRoot', () => createDataRoot(options.dataRoot, options.repository));
   const state = await atImportStage('intakeRoot', () => privateDirectory(join(root, 'state'), 'state'));
@@ -293,6 +291,7 @@ function reportBalance(options: ImportOptions, job: RoutedStatement, result: Imp
 async function importJob(
   options: ImportOptions, job: RoutedStatement, forced: boolean, previous: AccountState | undefined,
   identity: string, now: Date, save: (checkpoint: AccountState) => Promise<void>,
+  resetAll?: StatementImport['resetIfCurrent'],
 ): Promise<{ result: ImportResult; duplicate: boolean }> {
   const { bank, actualAccount } = options.routes.get(job.alias)!;
   // Archive empty BofA exports and pending-only SoFi exports before seeding an opening balance.
@@ -304,7 +303,8 @@ async function importJob(
   const duplicate = previous?.importedHashes.includes(job.hash) ?? false;
   const result = duplicate && !job.balance ? { added: 0, updated: 0 } :
     await options.importRows(actualAccount, job.rows, {
-      balance: job.balance, cutoff: options.cutoff, setStartingBalance: Boolean(job.balance && (!previous || forced)),
+      balance: job.balance, cutoff: options.cutoff, setStartingBalance: Boolean(job.balance && (forced || !previous && !resetAll)),
+      ...(forced && resetAll && { resetIfCurrent: resetAll }),
       skipTransactions: duplicate,
     });
   const check = result.balanceCheck;
@@ -328,7 +328,10 @@ async function saveCheckpoint(state: string, accounts: Map<string, AccountState>
   accounts.set(alias, checkpoint);
 }
 
-export async function runSingleStatement(options: ImportOptions, job: RoutedStatement): Promise<ImportResult> {
+export async function runSingleStatement(options: ImportOptions & { setStartingBalance?: string }, job: RoutedStatement): Promise<ImportResult> {
+  if (options.setStartingBalance !== undefined && !options.routes.has(options.setStartingBalance)) {
+    throw new ImportFailure('unknownResetAlias');
+  }
   return withAccounts(options, async ({ state, accounts, identities, now }) => {
     const forced = options.setStartingBalance !== undefined;
     if (forced && (options.setStartingBalance !== job.alias || !job.balance)) {
@@ -341,6 +344,11 @@ export async function runSingleStatement(options: ImportOptions, job: RoutedStat
 }
 
 export async function runInbox(options: Options): Promise<boolean> {
+  const selected = typeof options.setStartingBalance === 'string' ? [options.setStartingBalance] : options.setStartingBalance ?? [];
+  const resetAliases = new Set(selected);
+  if (options.setStartingBalanceAll && resetAliases.size) throw new ImportFailure('conflictingResetFlags');
+  if (resetAliases.size !== selected.length) throw new ImportFailure('duplicateResetAlias');
+  if (selected.some(alias => !options.routes.has(alias))) throw new ImportFailure('unknownResetAlias');
   return withAccounts(options, async ({ root, state, accounts: initialAccounts, identities, now }) => {
     let accounts = initialAccounts;
     const { inbox, processing, archive, rejected, intakeDevice } = await atImportStage('intakeRoot', async () => {
@@ -391,7 +399,7 @@ export async function runInbox(options: Options): Promise<boolean> {
       let skippedPending: number | undefined;
       const accountJobs = jobs.filter(job => job.alias === alias && !blocked.has(alias) && stateAvailable);
       let forced: Job | undefined;
-      if (options.setStartingBalance === alias) {
+      if (resetAliases.has(alias) || options.setStartingBalanceAll) {
         for (const job of accountJobs) {
           if (job.balance && (!forced || job.balance.asOf >= forced.balance!.asOf)) forced = job;
         }
@@ -399,11 +407,16 @@ export async function runInbox(options: Options): Promise<boolean> {
           // Calculate from the newest ledger snapshot after importing the other files.
           accountJobs.splice(accountJobs.indexOf(forced), 1);
           accountJobs.push(forced);
+        } else if (options.setStartingBalanceAll) {
+          if (stateAvailable && !blocked.has(alias)) {
+            options.report(`${alias}: starting balance: skipped (no statement balance)`);
+          }
         } else {
           options.warn(importMessages.resetBalanceMissing);
           success = false;
         }
       }
+      let latestPostedDate: string | undefined;
       for (const job of accountJobs) {
         try {
           if (!await unchanged(job)) throw new ImportFailure('claimedFileChanged');
@@ -420,12 +433,17 @@ export async function runInbox(options: Options): Promise<boolean> {
               accounts = await loadAccounts(state, options.warn);
               stateAvailable = true;
               throw error;
-            }));
+            }), options.setStartingBalanceAll ? { latestPostedDate } : undefined);
           if (duplicate) duplicates++;
           added += result.added;
           updated += result.updated;
           skipped += Math.max(0, job.rows.length - result.added - result.updated);
           await move(job, await destination(annualArchive, job, 'archive', duplicate ? '-duplicate' : ''));
+          if (!duplicate && job.latest && (!latestPostedDate || job.latest > latestPostedDate)) latestPostedDate = job.latest;
+          if (job === forced) {
+            const outcome = result.startingBalanceReset === 'stale' ? 'skipped (balance older than latest transaction)' : 'reset';
+            options.report(`${alias}: starting balance: ${outcome}`);
+          }
           if (job.skippedPending !== undefined) skippedPending = (skippedPending ?? 0) + job.skippedPending;
           files++;
         } catch (error) {

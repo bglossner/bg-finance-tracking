@@ -15,6 +15,7 @@ export interface StatementImport {
   balance?: StatementBalance;
   cutoff: string;
   setStartingBalance: boolean;
+  resetIfCurrent?: { latestPostedDate?: string };
   skipTransactions: boolean;
 }
 
@@ -22,6 +23,7 @@ export interface ImportResult {
   added: number;
   updated: number;
   balanceCheck?: { date: string; difference: bigint };
+  startingBalanceReset?: 'reset' | 'stale';
 }
 
 export class StartingBalanceError extends ImportFailure {}
@@ -241,21 +243,32 @@ export async function importIntoActual(
     });
     const statementApi = api as StatementApi;
     let resolvedRows = rows;
-    if (statement && (!statement.skipTransactions && rows.length || statement.setStartingBalance)) {
+    let setStartingBalance = Boolean(statement?.setStartingBalance);
+    let startingBalanceReset: ImportResult['startingBalanceReset'];
+    if (statement && (!statement.skipTransactions && rows.length || setStartingBalance)) {
       // Actual's fuzzy matching can take a native opening transaction with
       // no imported ID for a posted row of the same amount and nearby date.
       const transactions = await accountTransactions(statementApi, accountId);
       if (!statement.skipTransactions) resolvedRows = resolveBofaCardIds(rows, transactions);
-      const opening = startingTransaction(transactions);
-      if (statement.setStartingBalance && statement.balance) {
-        const dates = transactions.filter(row => row.id !== opening?.id).map(row => row.date);
+      if (setStartingBalance && statement.balance && statement.resetIfCurrent) {
+        const dates = transactions.flatMap(row => [row, ...row.subtransactions ?? []]).map(row => row.date);
         if (!statement.skipTransactions) for (const row of rows) dates.push(row.postedDate);
-        openingDate(statement.cutoff, statement.balance.asOf, dates);
+        const latest = dates.reduce((day, date) => date > day ? date : day, statement.resetIfCurrent.latestPostedDate ?? '');
+        setStartingBalance = statement.balance.asOf >= latest;
+        startingBalanceReset = setStartingBalance ? 'reset' : 'stale';
       }
-      if (opening && !opening.imported_id) {
-        await client.send('transactions-batch-update', {
-          updated: [{ id: opening.id, imported_id: startingBalanceId }], runTransfers: false,
-        });
+      if (!statement.skipTransactions && rows.length || setStartingBalance) {
+        const opening = startingTransaction(transactions);
+        if (setStartingBalance && statement.balance) {
+          const dates = transactions.filter(row => row.id !== opening?.id).map(row => row.date);
+          if (!statement.skipTransactions) for (const row of rows) dates.push(row.postedDate);
+          openingDate(statement.cutoff, statement.balance.asOf, dates);
+        }
+        if (opening && !opening.imported_id) {
+          await client.send('transactions-batch-update', {
+            updated: [{ id: opening.id, imported_id: startingBalanceId }], runTransfers: false,
+          });
+        }
       }
     }
     const result = statement?.skipTransactions ? { added: [], updated: [], errors: [] } :
@@ -267,16 +280,17 @@ export async function importIntoActual(
         payee_name: row.payee,
       })));
     if (result.errors.length) throw new ImportFailure('actualRejected');
-    if (statement?.balance && statement.setStartingBalance) {
+    if (statement?.balance && setStartingBalance) {
       await setOpeningTransaction(statementApi, client, accountId, offbudget, statement.balance, statement.cutoff);
     }
     await api.sync();
+    const counts = { added: result.added.length, updated: result.updated.length, ...(startingBalanceReset && { startingBalanceReset }) };
     if (statement?.balance) {
       const { asOf: date, amountMinor } = statement.balance;
       const difference = await balanceThrough(statementApi, accountId, date) - BigInt(amountMinor);
-      return { added: result.added.length, updated: result.updated.length, balanceCheck: { date, difference } };
+      return { ...counts, balanceCheck: { date, difference } };
     }
-    return { added: result.added.length, updated: result.updated.length };
+    return counts;
   } catch (error) {
     failed = true;
     throw error;

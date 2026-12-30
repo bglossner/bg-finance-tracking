@@ -67,6 +67,11 @@ test('reconciles opening transactions and inclusive balances in Actual', {
     await assert.rejects(importFile({ ...checking, rows: [{ ...checking.rows[0], postedDate: '1995-01-01' }] }, true),
       /supports opening dates/);
     assert.equal((await getRows(checkingId)).length, 1); // Only the previously seeded future row.
+    const existingLater = await importIntoActual(inspectingApi, readStatementImportConfig(env, checking.account), checking.rows, {
+      balance: checking.balance, cutoff: '2026-01-01', setStartingBalance: true, skipTransactions: true, resetIfCurrent: {},
+    });
+    assert.equal(existingLater.startingBalanceReset, 'stale');
+    assert.deepEqual(opening(await getRows(checkingId)), []);
     assert.deepEqual(await importFile(checking, true), {
       added: 1, updated: 0, balanceCheck: { date: '2026-01-02', difference: 0n },
     });
@@ -97,6 +102,18 @@ test('reconciles opening transactions and inclusive balances in Actual', {
     assert.equal(after.length, 1);
     assert.equal(after[0].id, nativeOpening.id);
     assert.equal(after[0].amount, -2510);
+
+    const incomingId = await api.createAccount({ name: 'Synthetic Incoming', offbudget: false, closed: false });
+    const incoming = [{ ...checking.rows[0], postedDate: '2026-01-05' }];
+    const conditional = (asOf: string, skipTransactions = false) =>
+      importIntoActual(inspectingApi, readStatementImportConfig(env, incomingId), incoming, {
+        balance: { asOf, amountMinor: 1000 }, cutoff: '2026-01-01',
+        setStartingBalance: true, skipTransactions, resetIfCurrent: {},
+      });
+    assert.equal((await conditional('2026-01-04')).startingBalanceReset, 'stale');
+    assert.deepEqual(opening(await getRows(incomingId)), []);
+    assert.equal((await conditional('2026-01-05', true)).startingBalanceReset, 'reset');
+    assert.equal(opening(await getRows(incomingId)).length, 1);
 
     const otherOpening = { date: '2025-12-30', amount: 5, starting_balance_flag: true };
     await api.addTransactions(cardId, [otherOpening]);

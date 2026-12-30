@@ -6,10 +6,37 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 case ${1-} in
     --dry-run) fail 'Drop-folder intake has no dry-run mode. See Real budget setup in README.md for single-file validation.' ;;
 esac
-if (( $# )); then
-    [[ $# == 2 && $1 == --set-starting-balance && $2 =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] ||
-        fail 'Usage: import.sh [--set-starting-balance ALIAS] (set BGFIN_REAL_ROOT).'
-fi
+registry=$repo/src/import-diagnostics.json
+declare -A reset_aliases=()
+requires_batch_reset=0
+validate_reset_options() {
+    local reset_count=0 reset_all=0 errors conflict duplicate
+    local usage='Usage: import.sh [--set-starting-balance ALIAS ... | --set-starting-balance-all] (set BGFIN_REAL_ROOT).'
+    if (( $# == 0 )); then return; fi
+    errors=$(jq -er '.failures | .conflictingResetFlags, .duplicateResetAlias' "$registry" 2>/dev/null) ||
+        fail 'Cannot read the import diagnostics registry. Check the checkout.'
+    conflict=${errors%%$'\n'*}
+    duplicate=${errors#*$'\n'}
+    while (( $# )); do
+        case "$1" in
+            --set-starting-balance)
+                (( reset_all == 0 )) || fail "$conflict"
+                [[ $# -ge 2 && $2 =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || fail "$usage"
+                [[ ! ${reset_aliases[$2]+set} ]] || fail "$duplicate"
+                reset_aliases[$2]=1
+                (( reset_count += 1 ))
+                shift 2 ;;
+            --set-starting-balance-all)
+                (( reset_count == 0 )) || fail "$conflict"
+                (( reset_all == 0 )) || fail "$usage"
+                reset_all=1
+                shift ;;
+            *) fail "$usage" ;;
+        esac
+    done
+    if (( reset_all || reset_count > 1 )); then requires_batch_reset=1; fi
+}
+validate_reset_options "$@"
 validate_real_root
 BGFIN_DATA_DIR=$real_root/intake
 BGFIN_ENV_FILE=$real_root/config/actual.env
@@ -48,12 +75,11 @@ jq -e 'all(.[]; .actualAccount | type == "string" and test("\\S") and (startswit
     "$BGFIN_ACCOUNTS_FILE" >/dev/null 2>&1 || fail 'Set each actualAccount in config/accounts.json before importing.'
 jq -e '[.[].actualAccount] | length == (unique | length)' "$BGFIN_ACCOUNTS_FILE" >/dev/null 2>&1 ||
     fail 'Use a different actualAccount for each alias in config/accounts.json.'
-if (( $# )); then
-    jq -e --arg alias "$2" 'has($alias)' "$BGFIN_ACCOUNTS_FILE" >/dev/null ||
+for alias in "${!reset_aliases[@]}"; do
+    jq -e --arg alias "$alias" 'has($alias)' "$BGFIN_ACCOUNTS_FILE" >/dev/null ||
         fail 'Unknown account alias for --set-starting-balance.'
-fi
+done
 
-registry=$repo/src/import-diagnostics.json
 known_reasons=$(jq -er '[.failures[], .stages[]] | join("\n")' "$registry" 2>/dev/null) &&
     fallback_reasons=$(jq -er '.stages | .jobStartup, .transport' "$registry" 2>/dev/null) &&
     unreadable_image=$(jq -er '.failures.unreadableImage' "$registry" 2>/dev/null) ||
@@ -81,11 +107,16 @@ capability=$(timeout -k 5s 30s "${local_docker[@]}" run --rm --pull never --netw
     --user "$job_user" --workdir / --entrypoint node "$job_image_id" -e '
         const { accessSync, constants, readFileSync } = require("node:fs");
         const cli = "/app/dist/src/inbox-cli.js";
-        const option = /["\x27]qfx-or-bank-csv["\x27]\s*:/;
+        const csvOption = /["\x27]qfx-or-bank-csv["\x27]\s*:/;
+        const resetAllOption = /["\x27]set-starting-balance-all["\x27]\s*:/;
+        const repeatedResetOption = /["\x27]set-starting-balance["\x27]\s*:\s*\{[^}]*\bmultiple:\s*true\b/;
         try {
             accessSync("/app/package.json", constants.R_OK);
-            const supported = option.test(readFileSync(cli, "utf8"));
-            process.stdout.write(supported ? "supports-bank-csv" : "missing-bank-csv");
+            const source = readFileSync(cli, "utf8");
+            if (!csvOption.test(source)) process.stdout.write("missing-bank-csv");
+            else if (process.argv[1] === "1" && (!resetAllOption.test(source) || !repeatedResetOption.test(source)))
+                process.stdout.write("missing-batch-reset");
+            else process.stdout.write("supports-bank-csv");
         } catch (error) {
             if (error.code === "EACCES" || error.code === "EPERM")
                 process.stdout.write("unreadable-app");
@@ -93,11 +124,13 @@ capability=$(timeout -k 5s 30s "${local_docker[@]}" run --rm --pull never --netw
                 process.stdout.write("missing-bank-csv");
             else throw error;
         }
-    ' 2>/dev/null) || fail 'Could not check bank CSV support in the job image. Check Docker and the local job image.'
+    ' "$requires_batch_reset" 2>/dev/null) || fail 'Could not check bank CSV support in the job image. Check Docker and the local job image.'
 case "$capability" in
     supports-bank-csv) ;;
     missing-bank-csv)
         fail $'Rebuild the job image to enable bank CSV imports.\n'"$rebuild_job" ;;
+    missing-batch-reset)
+        fail $'Rebuild the job image to reset several starting balances.\n'"$rebuild_job" ;;
     unreadable-app) fail "$unreadable_image"$'\n'"$rebuild_job" ;;
     *) fail 'Could not check bank CSV support in the job image. Check Docker and the local job image.' ;;
 esac
@@ -143,6 +176,7 @@ output=$(run_container "$@" 2>&1 | LC_ALL=C awk -v local_balances="$local_balanc
     }
     /^[A-Za-z0-9_-]+: balance check: (matches|mismatch) as of [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ ||
     /^[A-Za-z0-9_-]+: balance check: skipped \((no valid LEDGERBAL|CSV has no statement balance)\)\.$/ ||
+    /^[A-Za-z0-9_-]+: starting balance: (reset|skipped \((no statement balance|balance older than latest transaction)\))$/ ||
     /^[A-Za-z0-9_-]+: skipped pending: [0-9]+$/ { print }
     /^(1 file is|[1-9][0-9]* files are) too new to import yet\. Run again in [0-9]+s\.$/ {
         too_new += $1

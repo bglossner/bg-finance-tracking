@@ -269,6 +269,20 @@ test('Actual reconciles BofA deposits and deduplicates both layouts across repla
     await assert.rejects(importFile(await parse([cardHeader, first, other].join('\n'), 'card')), /BofA card reference could not be matched safely/);
     const saved = (await api.getTransactions(id, '', '')).filter(row => row.imported_id?.startsWith('bofa:card:9'));
     assert.deepEqual(saved.map(row => row.imported_id), ['bofa:card:9']);
+
+    const unicode = await syntheticCardAccount('Unicode source payees');
+    const unicodeFile = await parse([
+      cardHeader, '01/03/2026,10,ß-shop,Imaginary venue,-3', '01/04/2026,11,µ-shop,Imaginary venue,-4',
+    ].join('\n'), 'card');
+    assert.deepEqual(await unicode.importFile(unicodeFile), { added: 2, updated: 0 });
+    assert.deepEqual(await unicode.importFile(unicodeFile), { added: 0, updated: 0 });
+
+    const duplicated = await syntheticCardAccount('Duplicate saved IDs');
+    await api.addTransactions(duplicated.id, [
+      { date: '2026-01-03', amount: -240, imported_id: primaryId, payee_name: 'Imaginary trip fee' },
+      { date: '2026-01-03', amount: -8000, imported_id: primaryId, payee_name: 'Imaginary trip purchase' },
+    ]);
+    await assert.rejects(duplicated.importFile(pair), /BofA card reference could not be matched safely/);
   } finally {
     await api.shutdown();
   }

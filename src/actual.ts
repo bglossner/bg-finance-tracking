@@ -134,11 +134,19 @@ function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[
   if (!groups.size) return rows;
 
   const saved = new Map<string, AccountTransaction>();
+  const duplicatedIds = new Set<string>();
   for (const transaction of transactions.flatMap(row => [row, ...row.subtransactions ?? []])) {
-    if (transaction.imported_id) saved.set(transaction.imported_id, transaction);
+    const id = transaction.imported_id;
+    if (!id) continue;
+    const previous = saved.get(id);
+    if (previous && previous.id !== transaction.id) duplicatedIds.add(id);
+    saved.set(id, transaction);
   }
   const assigned = new Map<ImportRow, string>();
   for (const [referenceId, entries] of groups) {
+    if (duplicatedIds.has(referenceId) || entries.some(({ contentId }) => duplicatedIds.has(contentId))) {
+      throw new ImportFailure('ambiguousBofaCardReference');
+    }
     const pending = entries.filter(({ row, contentId }) => {
       if (!saved.has(contentId)) return true;
       assigned.set(row, contentId);
@@ -146,11 +154,11 @@ function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[
     });
     const primary = saved.get(referenceId);
     if (!primary || !pending.length) continue;
-    // Legacy IDs carry no address. Match the stored transaction before assigning
+    // Bare IDs carry no address. Match the stored transaction before assigning
     // its ID to any row, even when this file contains only one of the charges.
-    const payee = primary.imported_payee?.toLowerCase();
+    const payee = primary.imported_payee?.toUpperCase();
     const matches = pending.filter(({ row }) => row.postedDate === primary.date &&
-      row.amountMinor === primary.amount && (!payee || row.payee?.toLowerCase() === payee));
+      row.amountMinor === primary.amount && (!payee || row.payee?.toUpperCase() === payee));
     if (matches.length !== 1) throw new ImportFailure('ambiguousBofaCardReference');
     for (const { row, contentId } of pending) {
       assigned.set(row, row === matches[0].row ? referenceId : contentId);

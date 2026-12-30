@@ -159,9 +159,18 @@ function resolveBofaCardIds(rows: ImportRow[], transactions: AccountTransaction[
   return rows.map(row => ({ ...row, imported_id: assigned.get(row) ?? row.imported_id }));
 }
 
+function isStartingBalance(row: AccountTransaction): boolean {
+  return Boolean(row.starting_balance_flag || row.imported_id === startingBalanceId);
+}
+
+function balanceCoversLatest(balanceDate: string, transactions: AccountTransaction[], latestPostedDate: string): boolean {
+  return latestPostedDate <= balanceDate && transactions.every(row => isStartingBalance(row) ||
+    [row, ...row.subtransactions ?? []].every(tx => isStartingBalance(tx) || tx.date <= balanceDate));
+}
+
 function startingTransaction(transactions: AccountTransaction[]): AccountTransaction | undefined {
   const candidates = transactions.flatMap(row => [row, ...row.subtransactions ?? []])
-    .filter(row => row.starting_balance_flag || row.imported_id === startingBalanceId);
+    .filter(isStartingBalance);
   if (candidates.length > 1 ||
       candidates.some(row => row.is_parent || row.is_child || row.subtransactions?.length || row.transfer_id)) {
     throw new StartingBalanceError('ambiguousBalance');
@@ -194,8 +203,10 @@ function openingDate(cutoff: string, asOf: string, transactionDates: string[]): 
 
 async function setOpeningTransaction(
   api: StatementApi, client: ActualClient, accountId: string, offbudget: boolean | undefined, balance: StatementBalance, cutoff: string,
-): Promise<void> {
+  latestPostedDate?: string,
+): Promise<boolean> {
   const transactions = await accountTransactions(api, accountId);
+  if (latestPostedDate !== undefined && !balanceCoversLatest(balance.asOf, transactions, latestPostedDate)) return false;
   const opening = startingTransaction(transactions);
   const through = await balanceThrough(api, accountId, balance.asOf);
   if (opening && !Number.isSafeInteger(opening.amount)) throw new ImportFailure('actualOpeningRange');
@@ -221,6 +232,7 @@ async function setOpeningTransaction(
       runTransfers: false,
     });
   }
+  return true;
 }
 
 export function importIntoActual(api: ActualApi, config: ImportConfig, rows: ImportRow[]): Promise<ImportResult>;
@@ -245,16 +257,17 @@ export async function importIntoActual(
     let resolvedRows = rows;
     let setStartingBalance = Boolean(statement?.setStartingBalance);
     let startingBalanceReset: ImportResult['startingBalanceReset'];
+    let latestPostedDate = statement?.resetIfCurrent?.latestPostedDate ?? '';
     if (statement && (!statement.skipTransactions && rows.length || setStartingBalance)) {
       // Actual's fuzzy matching can take a native opening transaction with
       // no imported ID for a posted row of the same amount and nearby date.
       const transactions = await accountTransactions(statementApi, accountId);
       if (!statement.skipTransactions) resolvedRows = resolveBofaCardIds(rows, transactions);
       if (setStartingBalance && statement.balance && statement.resetIfCurrent) {
-        const dates = transactions.flatMap(row => [row, ...row.subtransactions ?? []]).map(row => row.date);
-        if (!statement.skipTransactions) for (const row of rows) dates.push(row.postedDate);
-        const latest = dates.reduce((day, date) => date > day ? date : day, statement.resetIfCurrent.latestPostedDate ?? '');
-        setStartingBalance = statement.balance.asOf >= latest;
+        if (!statement.skipTransactions) {
+          for (const row of rows) if (row.postedDate > latestPostedDate) latestPostedDate = row.postedDate;
+        }
+        setStartingBalance = balanceCoversLatest(statement.balance.asOf, transactions, latestPostedDate);
         startingBalanceReset = setStartingBalance ? 'reset' : 'stale';
       }
       if (!statement.skipTransactions && rows.length || setStartingBalance) {
@@ -281,7 +294,9 @@ export async function importIntoActual(
       })));
     if (result.errors.length) throw new ImportFailure('actualRejected');
     if (statement?.balance && setStartingBalance) {
-      await setOpeningTransaction(statementApi, client, accountId, offbudget, statement.balance, statement.cutoff);
+      const applied = await setOpeningTransaction(statementApi, client, accountId, offbudget, statement.balance, statement.cutoff,
+        statement.resetIfCurrent ? latestPostedDate : undefined);
+      if (!applied) startingBalanceReset = 'stale';
     }
     await api.sync();
     const counts = { added: result.added.length, updated: result.updated.length, ...(startingBalanceReset && { startingBalanceReset }) };

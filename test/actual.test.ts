@@ -112,8 +112,24 @@ test('reconciles opening transactions and inclusive balances in Actual', {
       });
     assert.equal((await conditional('2026-01-04')).startingBalanceReset, 'stale');
     assert.deepEqual(opening(await getRows(incomingId)), []);
+    await api.addTransactions(incomingId, [{ date: '2026-01-07', amount: 5, starting_balance_flag: true }]);
     assert.equal((await conditional('2026-01-05', true)).startingBalanceReset, 'reset');
     assert.equal(opening(await getRows(incomingId)).length, 1);
+    const concurrentId = await api.createAccount({ name: 'Synthetic Later Activity', offbudget: false, closed: false });
+    const withLaterActivity = {
+      ...inspectingApi,
+      async importTransactions(...args: Parameters<typeof api.importTransactions>) {
+        const result = await api.importTransactions(...args);
+        await api.addTransactions(concurrentId, [{ date: '2026-01-06', amount: 25, payee_name: 'Imaginary later activity' }]);
+        return result;
+      },
+    };
+    const concurrent = await importIntoActual(withLaterActivity, readStatementImportConfig(env, concurrentId), incoming, {
+      balance: { asOf: '2026-01-05', amountMinor: 1000 }, cutoff: '2026-01-01',
+      setStartingBalance: true, skipTransactions: false, resetIfCurrent: {},
+    });
+    assert.equal(concurrent.startingBalanceReset, 'stale');
+    assert.deepEqual(opening(await getRows(concurrentId)), []);
 
     const otherOpening = { date: '2025-12-30', amount: 5, starting_balance_flag: true };
     await api.addTransactions(cardId, [otherOpening]);

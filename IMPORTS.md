@@ -76,8 +76,10 @@ ops/real/import.sh --set-starting-balance chase-checking --set-starting-balance 
 
 Alternatively use `ops/real/import.sh --set-starting-balance-all` on its own.
 For each alias, this uses the newest balance in the current run after its
-other files import. The balance date must reach the latest transaction date
-in Actual and the rows imported in this run. It prints a reset or skip reason
+other files import. The balance date must reach the latest activity date
+in Actual and the rows imported in this run. The importer checks again
+before writing the opening balance and excludes existing opening rows.
+It prints a reset or skip reason
 for each account. This mode skips older balances and accounts without a
 balance-bearing file.
 

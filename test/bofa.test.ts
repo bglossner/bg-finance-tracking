@@ -207,7 +207,13 @@ test('Actual reconciles BofA deposits and deduplicates both layouts across repla
   const client = await api.init({ dataDir, verbose: false });
   try {
     await client.send('create-budget', { budgetName: 'Imaginary BofA Reconciliation', avoidUpload: true });
-    const offline = { ...api, init: async () => client, downloadBudget: async () => {}, sync: async () => {}, shutdown: async () => {} };
+    const offline = {
+      ...api, init: async () => client, downloadBudget: async () => {}, sync: async () => {}, shutdown: async () => {},
+      async importTransactions(...args: Parameters<typeof api.importTransactions>) {
+        assert.notEqual(args[2]?.dryRun, true, 'Reference matching must not execute Actual budget rules');
+        return api.importTransactions(...args);
+      },
+    };
     for (const family of ['deposit', 'card'] as const) {
       const first = await readStatementFile(fixture(family), { routes, alias: family });
       const later = await readStatementFile(fixture(family, true), { routes, alias: family });

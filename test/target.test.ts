@@ -13,10 +13,38 @@ const accountName = 'Imaginary Target Card';
 const routes = parseAccounts(JSON.stringify({
   [alias]: { bank: 'target', actualAccount: accountName, last4: '0007', filename: 'Target0007_Activity*.[qQ][fF][xX]' },
 }));
+const chaseRoute = { actualAccount: 'Imaginary Chase Card', last4: '0007', filename: 'Chase0007_Activity*.[qQ][fF][xX]' };
+const both = new Map([...routes, ...parseAccounts(JSON.stringify({ chase: chaseRoute }))]);
+const chaseFilename = 'Chase0007_Activity_2026-01-01_2026-01-06.qfx';
+
 const env = {
   ACTUAL_SERVER_URL: 'http://actual-server:5006', ACTUAL_SERVER_PASSWORD: 'fake',
   ACTUAL_CACHE_DIR: '/actual-cache', ACTUAL_BUDGET_SYNC_ID: 'fake-budget',
 };
+
+test('refuses automatic routing when the filename and embedded bank disagree', async () => {
+  const qfx = await targetQfx([], '0007', '2026-01-01', '2026-01-06');
+  assert.ok(qfx.text);
+  const contents = Buffer.from(qfx.text);
+  assert.throws(() => matchStatement(both, chaseFilename, contents, '.qfx'), /Ambiguous|conflicts/);
+  assert.throws(() => matchStatement(parseAccounts(JSON.stringify({ chase: chaseRoute })), chaseFilename, contents, '.qfx'),
+    /bank conflicts/);
+  assert.equal(matchStatement(both, chaseFilename, contents, '.qfx', alias), alias);
+});
+
+test('preserves a Chase FITID that happens to start with the Target prefix', {
+  skip: process.env.BGFIN_CONTAINER_TESTS !== '1' && 'Requires the Docker job image (npm run test:container)',
+}, async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'bgfin-chase-fitid-'));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const chase = await readFile('test/fixtures/card-synthetic.qfx', 'utf8');
+  const path = join(temp, chaseFilename);
+  await writeFile(path, chase.replace(/<ACCTID>[^<\r\n]+/, '<ACCTID>0007')
+    .replace('fake-card-1', 'target:legacy-test'));
+  const result = await readStatementFile(path, { routes: both });
+  assert.equal(result.alias, 'chase');
+  assert.equal(result.rows[0].imported_id, 'target:legacy-test');
+});
 
 test('Actual parses, routes and deduplicates generated Target QFX and overlapping exports', {
   skip: process.env.BGFIN_CONTAINER_TESTS !== '1' && 'Requires the Docker job image (npm run test:container)',
@@ -53,8 +81,6 @@ test('Actual parses, routes and deduplicates generated Target QFX and overlappin
   await assert.rejects(readStatementFile('test/fixtures/card-synthetic.qfx', { routes, alias }), /conflicts/);
   const chase = await readFile('test/fixtures/card-synthetic.qfx', 'utf8');
   const sameSuffix = Buffer.from(chase.replace(/<ACCTID>[^<\r\n]+/, '<ACCTID>0007'));
-  const chaseRoute = { actualAccount: 'Imaginary Chase Card', last4: '0007', filename: 'Chase0007_Activity*.[qQ][fF][xX]' };
-  const both = new Map([...routes, ...parseAccounts(JSON.stringify({ chase: chaseRoute }))]);
   const targetQfxBytes = await readFile(original);
   assert.equal(matchStatement(both, 'renamed.qfx', targetQfxBytes, '.qfx'), alias);
   assert.equal(matchStatement(both, 'renamed.qfx', sameSuffix, '.qfx'), 'chase');

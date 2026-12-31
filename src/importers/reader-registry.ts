@@ -83,12 +83,13 @@ export function matchStatement(
     throw new Error('Statement has no account identifier. Supply --account explicitly.');
   }
   const filename = basename(path);
-  const matches = [...routes].filter(([, route]) => readerFor(route.bank, extension) && (bank === undefined || bank === route.bank) &&
-    (matchesGlob(filename, route.filename) || (last4 !== undefined && route.last4 === last4)));
+  const matches = [...routes].filter(([, route]) => readerFor(route.bank, extension) &&
+    (matchesGlob(filename, route.filename) || (bank === route.bank && last4 !== undefined && route.last4 === last4)));
   const eligible = matches.filter(([, route]) => acceptReader(route.bank, extension));
   if (matches.length && !eligible.length) throw new Error('Unsupported file extension.');
   if (eligible.length !== 1) throw new Error(eligible.length ? 'Ambiguous statement account.' : 'Unmatched statement account.');
   const [matchedAlias, route] = eligible[0];
+  if (bank !== undefined && bank !== route.bank) throw new Error('Statement bank conflicts with the filename match.');
   if (last4 !== undefined && route.last4 !== last4) throw new Error('Statement account conflicts with the filename match.');
   return matchedAlias;
 }

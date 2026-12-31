@@ -227,6 +227,15 @@ test('declines conflicting, malformed and out-of-range activity without an expor
   }
 });
 
+test('requires transaction amounts to be JSON numbers', async () => {
+  const [sale] = fixture.transactions;
+  const activity = { ...fixture, transactions: [{ ...sale, transactionAmount: ' +1.23 ' }] };
+  const { targetAdapter, ctx } = load({ activity });
+  const [account] = await targetAdapter.listAccounts(ctx);
+  const result = await targetAdapter.fetchDownload(ctx, account, from, to);
+  assert.deepEqual({ ...result }, { reason: 'invalid-activity' });
+});
+
 test('makes one activity request and uses the row count as the only limit guard', async () => {
   const pagination = { pageNumber: 1 };
   const [sale] = fixture.transactions;

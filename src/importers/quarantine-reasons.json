@@ -31,6 +31,7 @@
   "SoFi CSV is not valid UTF-8.",
   "Statement account conflicts with the filename match.",
   "Statement account conflicts with the selected alias.",
+  "Statement bank conflicts with the filename match.",
   "Statement bank conflicts with the selected alias.",
   "Statement could not be routed.",
   "Statement has an invalid Target FITID.",

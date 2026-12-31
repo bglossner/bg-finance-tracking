@@ -122,7 +122,9 @@ skips reconciliation for older end dates. Pending authorizations may affect the
 current balance before they appear as posted activity, so a small mismatch on
 those days is expected. Rerun the next day after pending activity posts. If an
 earlier import set the wrong opening balance, use `--set-starting-balance` with
-a fresh QFX after pending activity clears.
+a fresh QFX after pending activity clears. If the first import was a historical
+export without a balance, use the same flag with a current QFX to set the
+opening balance.
 
 ### SoFi
 

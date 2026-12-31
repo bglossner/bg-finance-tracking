@@ -183,8 +183,6 @@ export const readChaseStatement: StatementReader<ImportRow> = async (contents, e
   if (extension !== '.csv' && isTargetQfx(contents.toString('latin1')))
     throw new InvalidStatement('Statement bank conflicts with the selected alias.');
   const rows = await parseStatement(contents, extension);
-  if (extension !== '.csv' && rows.some(row => isTargetFitId(row.imported_id)))
-    throw new InvalidStatement('Statement bank conflicts with the selected alias.');
   return { rows, balance: readStatementBalance(contents, extension) };
 };
 

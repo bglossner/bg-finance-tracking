@@ -151,8 +151,12 @@
 
   function parseTargetActivity(text) {
     // Preserve the API's original decimal text before checking cent precision.
-    return JSON.parse(text, (key, value, context) =>
-      key === 'transactionAmount' && typeof value === 'number' ? context?.source : value);
+    return JSON.parse(text, (key, value, context) => {
+      if (key !== 'transactionAmount') return value;
+      if (typeof value !== 'number' || !context?.source)
+        throw new Error('Target returned an invalid transaction amount.');
+      return context.source;
+    });
   }
 
   /** @param {number} [balanceMinor] */

@@ -14,8 +14,9 @@ VMs with their own Docker daemons.
    account for each of that person's bank accounts. Start at zero for
    accounts whose statements supply a ledger balance. For BofA cards, enter
    the posted balance at the close of the day before the first export date.
-   Date the **Starting Balance** transaction to that prior day and reconcile
-   the cards manually. [Actual starting balances](https://github.com/actualbudget/actual/blob/v26.11.0/packages/docs/docs/getting-started/starting-fresh.md#how-to-setup-accounts)
+   Enter debt as a negative amount and a credit balance as positive. If
+   Actual creates a **Starting Balance** transaction, date it to that prior
+   day. Reconcile the cards manually. [Actual starting balances](https://github.com/actualbudget/actual/blob/v26.11.0/packages/docs/docs/getting-started/starting-fresh.md#how-to-setup-accounts)
 
    Copy the new file's **Sync ID** from **Settings > Advanced**. Actual 26.11
    supports multiple files on one server. [Actual sync guide](https://github.com/actualbudget/actual/blob/v26.11.0/packages/docs/docs/getting-started/sync.md#getting-started) · [Actual API setup](https://github.com/actualbudget/actual/blob/v26.11.0/packages/docs/docs/api/index.md#connecting-to-a-remote-server)

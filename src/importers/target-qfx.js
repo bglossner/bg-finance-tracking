@@ -49,12 +49,10 @@ export function parseTargetAccountSummary(text) {
 }
 
 export function parseTargetActivity(text) {
-  // Preserve the API's original decimal text before checking cent precision.
+  // Preserve original decimal text. Validate posted rows after checking the page size.
   return JSON.parse(text, (key, value, context) => {
     if (key !== 'transactionAmount') return value;
-    if (typeof value !== 'number' || !context?.source)
-      throw new Error('Target returned an invalid transaction amount.');
-    return context.source;
+    return typeof value === 'number' ? context?.source : undefined;
   });
 }
 

@@ -259,6 +259,23 @@ test('makes one activity request and uses the row count as the only limit guard'
   }
 });
 
+test('reports the row limit before validating individual posting amounts', async () => {
+  const [sale] = fixture.transactions;
+  const transactions = Array(1000).fill(sale);
+  transactions[0] = { ...sale, transactionAmount: '1.23' };
+  const { targetAdapter, ctx, requests } = load({ activity: { ...fixture, transactions } });
+  const [account] = await targetAdapter.listAccounts(ctx);
+  assert.deepEqual({ ...await targetAdapter.fetchDownload(ctx, account, from, to) }, { reason: 'capped-activity' });
+  assert.equal(requests.filter(spec => spec.path === activityPath).length, 1);
+});
+
+test('ignores unused activity metadata when validating posting amounts', async () => {
+  const { targetAdapter, ctx } = load({ activity: { ...fixture, pagination: { transactionAmount: null } } });
+  const [account] = await targetAdapter.listAccounts(ctx);
+  const response = await targetAdapter.fetchDownload(ctx, account, from, to);
+  assert.equal(fitIds(await response.text()).length, fixture.transactions.length);
+});
+
 test('a clean empty response produces no downloadable file', async () => {
   const { targetAdapter, ctx } = load({ activity: { ...fixture, transactions: [] } });
   const [account] = await targetAdapter.listAccounts(ctx);

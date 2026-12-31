@@ -98,3 +98,14 @@ session on the same BofA origin. The script stores only confirmed end dates
 under keys derived from hashes of the account IDs.
 If two accounts have the same masked family label, use the bank's own
 downloads and separate alias folders.
+
+## Install Target Circle Card in Tampermonkey
+
+For an existing installation, replace the script with version `1.0.1`.
+
+1. Open **Tampermonkey → Create a new script**. Paste the full [Target Circle Card QFX userscript](target-qfx-download.user.js) and save with **Ctrl+S**.
+2. Glossner signs in on the [Target Circle Card dashboard](https://mytargetcirclecard.target.com/home) and opens **Target Circle Card QFX** at the lower right. Each row shows the last four digits from Target's account summary. Check the suffix before exporting. The panel requires the summary to identify each account unambiguously.
+3. Set an inclusive date range and select **Download QFX**. Check Downloads for `Target<last4>_Activity_<from>_<to>.qfx`, then select **Confirm file saved**. Target makes one activity request per account and range. If it returns 1,000 rows or more, the panel declines that file and asks for a shorter range.
+4. Set `"bank": "target"` and the same account suffix on the private alias, then copy the completed file to the inbox. An export ending today includes the summary's current balance. [Target import setup and balance checks](../README.md#target-circle-card)
+
+Tampermonkey documents that [`@grant none` disables its sandbox](https://www.tampermonkey.net/documentation.php?q=grant), and [page context is the default injection target](https://www.tampermonkey.net/documentation.php?q=sandbox). The script reads the page's bank ID there and fetches a fresh CSRF token from the same origin. Each request uses the selected account's identifier from a fresh account summary. The identifier stays in memory. Only confirmed download dates are saved under hashed account keys.

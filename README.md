@@ -52,15 +52,16 @@ Never commit real financial data or credentials. Keep exports, local account map
 
 ## Statement imports
 
-Install the Chase QFX, SoFi CSV or Bank of America CSV userscript to download activity from the signed-in dashboard. [Userscript setup](userscripts/README.md)
+Install the Chase QFX, SoFi CSV, Bank of America CSV or Target Circle Card QFX userscript to download activity from the signed-in dashboard. [Userscript setup](userscripts/README.md)
 
 For private browser capture analysis, see the [Chase HAR skeleton guide](tools/HAR_SKELETON.md).
 
 Copy `config/accounts.example.json` to `config/accounts.json` and set each alias's
 `actualAccount` to a unique open Actual account name or its ID. `last4` matches a
 QFX/OFX account suffix and `filename` is a case-sensitive glob for the basename.
-Set `"bank": "sofi"` or `"bank": "bofa"` on those aliases. An omitted `bank` defaults to `chase`.
-Chase supports QFX, OFX and Chase CSV. SoFi and BofA use their own CSV formats.
+Set `"bank": "sofi"`, `"bank": "bofa"` or `"bank": "target"` on those aliases. An omitted `bank` defaults to `chase`.
+Chase supports QFX, OFX and Chase CSV. Target supports its generated QFX or OFX.
+SoFi and BofA use their own CSV formats.
 A conflicting or ambiguous automatic match fails. `--account` selects a known
 alias explicitly and must agree with any QFX/OFX account suffix. QFX/OFX
 without an account ID requires an explicit alias. CSV intake can match a basename glob.
@@ -106,6 +107,24 @@ specification signs ledger balances by their effect on the user's net worth
 and gives negative card debt as its example. A positive card ledger value is
 treated as debt, including in cases where the source uses it to mean an
 overpayment. [OFX Banking Specification, §3.2.9.2](https://financialdataexchange.org/wp-content/uploads/2025/12/OFX-Banking-Specification-v2.3.pdf)
+
+### Target Circle Card
+
+Use the [Target userscript](userscripts/README.md#install-target-circle-card-in-tampermonkey).
+Use the account suffix shown by the panel when configuring `"bank": "target"`
+in the [private alias mapping](config/accounts.example.json). The file
+name is `Target<last4>_Activity_<from>_<to>.qfx`. It routes to Target aliases even
+when a Chase alias shares the suffix. Use whole-day overlaps so
+identical interest postings retain the same occurrence IDs.
+
+Exports ending today include the account summary's current balance. The importer
+skips reconciliation for older end dates. Pending authorizations may affect the
+current balance before they appear as posted activity, so a small mismatch on
+those days is expected. Rerun the next day after pending activity posts. If an
+earlier import set the wrong opening balance, use `--set-starting-balance` with
+a fresh QFX after pending activity clears. If the first import was a historical
+export without a balance, use the same flag with a current QFX to set the
+opening balance.
 
 ### SoFi
 
@@ -199,7 +218,7 @@ renamed or recreated account cannot match a stale name. Keep alias names free of
 numbers and other private details because aliases appear in the summary.
 
 1. Run the importer once to create the directories and print the first `next export from` date.
-2. Download Chase QFX, SoFi CSV or BofA CSV from the printed date, inclusive. Drop or `scp` the finished file into `inbox/`. For an explicit route, create `inbox/<alias>/` with mode `700` and drop it there. When copying a file into the inbox, use a `.part` name and rename it after the copy completes.
+2. Download Chase QFX, SoFi CSV, BofA CSV or Target QFX from the printed date, inclusive. Drop or `scp` the finished file into `inbox/`. For an explicit route, create `inbox/<alias>/` with mode `700` and drop it there. When copying a file into the inbox, use a `.part` name and rename it after the copy completes.
 3. Run the importer again. Read each account's summary for counts and the next export date, and check the balance result. Check `quarantine/` and its `.reason.txt` files for rejected inputs. Files that fail to sync stay in the inbox for retry.
 
 The first successful import for an alias with no checkpoint sets its starting

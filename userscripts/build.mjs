@@ -8,6 +8,9 @@ const check = process.argv.includes('--check');
 const builds = [
   ['chase', 'chase-qfx-download.user.js'],
   ['sofi', 'sofi-csv-download.user.js', ['../src/importers/sofi-columns.js', '../src/importers/money.js']],
+  ['target', 'target-qfx-download.user.js', [
+    '../src/importers/money.js', '../src/importers/fingerprint-occurrences.js', '../src/importers/target-qfx.js',
+  ]],
   ['bofa', 'bofa-csv-download.user.js', [
     '../src/importers/money.js', '../src/importers/fingerprint-occurrences.js', '../src/importers/bofa-csv.js',
   ]],

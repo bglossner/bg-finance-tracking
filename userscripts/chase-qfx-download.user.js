@@ -429,6 +429,8 @@
     }
 
     function validationMessage({ reason, code }) {
+      const message = adapter.validationMessage?.(reason);
+      if (message) return message;
       switch (reason) {
         case "no-statement":
         case "no-transactions":
@@ -722,6 +724,10 @@
       try {
         const accounts = await adapter.listAccounts(context(visit));
         if (!isActive(visit) || !disclosure.open) return;
+        if ("reason" in accounts) {
+          status.textContent = validationMessage(accounts);
+          return;
+        }
         const today = localToday();
         const entries = await Promise.all(
           accounts.map((account) => makeRow(account, today)),

@@ -4,7 +4,7 @@ import { basename, extname, matchesGlob } from 'node:path';
 import type { ImportRow } from '../actual.js';
 import { ImportFailure } from '../import-diagnostics.js';
 import { readBofaStatement } from './bofa.js';
-import { ofxAccountSuffix, readChaseStatement } from './chase.js';
+import { ofxRouting, readChaseStatement, readTargetStatement } from './chase.js';
 import { readSoFiStatement } from './sofi.js';
 import type { AccountFamily, ParsedStatement, StatementExtension, StatementReader } from './source-adapter.js';
 
@@ -13,6 +13,7 @@ const readers = {
   chase: { '.csv': readChaseStatement, '.qfx': readChaseStatement, '.ofx': readChaseStatement },
   sofi: { '.csv': readSoFiStatement },
   bofa: { '.csv': readBofaStatement },
+  target: { '.qfx': readTargetStatement, '.ofx': readTargetStatement },
 } satisfies Record<string, Formats>;
 
 type Bank = keyof typeof readers;
@@ -68,20 +69,21 @@ export function matchStatement(
   routes: Routes, path: string, contents: Buffer, extension: StatementExtension, alias?: string,
   acceptReader: ReaderFilter = () => true,
 ): string {
-  const last4 = extension === '.csv' ? undefined : ofxAccountSuffix(contents);
+  const { last4, bank } = extension === '.csv' ? {} : ofxRouting(contents);
   if (alias !== undefined) {
     const route = routes.get(alias);
     if (!route) throw new Error('Unknown account alias.');
     if (!readerFor(route.bank, extension)) throw new Error('Unsupported file extension for the selected account bank.');
     if (!acceptReader(route.bank, extension)) throw new Error('Unsupported file extension.');
     if (last4 !== undefined && route.last4 !== last4) throw new Error('Statement account conflicts with the selected alias.');
+    if (bank !== undefined && bank !== route.bank) throw new Error('Statement bank conflicts with the selected alias.');
     return alias;
   }
   if (extension !== '.csv' && last4 === undefined) {
     throw new Error('Statement has no account identifier. Supply --account explicitly.');
   }
   const filename = basename(path);
-  const matches = [...routes].filter(([, route]) => readerFor(route.bank, extension) &&
+  const matches = [...routes].filter(([, route]) => readerFor(route.bank, extension) && (bank === undefined || bank === route.bank) &&
     (matchesGlob(filename, route.filename) || (last4 !== undefined && route.last4 === last4)));
   const eligible = matches.filter(([, route]) => acceptReader(route.bank, extension));
   if (matches.length && !eligible.length) throw new Error('Unsupported file extension.');

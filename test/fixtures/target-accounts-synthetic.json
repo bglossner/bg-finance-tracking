@@ -1,0 +1,19 @@
+{
+  "accounts": [
+    {
+      "currentBalanceAmount": 3.21,
+      "accountIdentifier": { "maskedValue": "00******0007" },
+      "customerExternalIdentifier": "fake-target-account-one"
+    },
+    {
+      "currentBalanceAmount": -0.64,
+      "accountIdentifier": { "maskedValue": "00********0008" },
+      "customerExternalIdentifier": "fake-target-account-two"
+    },
+    {
+      "currentBalanceAmount": 0,
+      "accountIdentifier": { "maskedValue": "00******0009" },
+      "customerExternalIdentifier": "fake-target-account-three"
+    }
+  ]
+}

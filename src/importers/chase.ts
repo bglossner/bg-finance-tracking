@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseImportRows, type ImportRow } from '../actual.js';
 import { toCents } from './money.js';
+import { isTargetFitId, isTargetQfx } from './target-qfx.js';
 import { parseActualFile } from './actual-file-parser.js';
 import { InvalidStatement, type StatementBalance, type StatementReader } from './source-adapter.js';
 
@@ -38,6 +39,11 @@ export function ofxAccountSuffix(contents: Buffer): string | undefined {
   return ofxStatement(contents).last4;
 }
 
+export function ofxRouting(contents: Buffer) {
+  const statement = ofxStatement(contents);
+  return { last4: statement.last4, bank: isTargetQfx(statement.text) ? 'target' as const : 'chase' as const };
+}
+
 function balanceDate(raw: string): string | undefined {
   const match = /^([1-9]\d{3})(\d{2})(\d{2})(?:([01]\d|2[0-3])([0-5]\d)([0-5]\d|60)(?:\.\d{1,3})?(?:\s*\[([+-]?\d{1,2}(?:\.\d{1,2})?)(?::[A-Za-z]{1,5})?\])?)?$/.exec(raw.trim());
   if (!match || (match[7] && Math.abs(Number(match[7])) > 12)) return undefined;
@@ -69,7 +75,7 @@ export function readStatementBalance(contents: Buffer, extension: string): State
     if (raw.length > 32 || !parts || !(parts[2] || parts[3]) || /[1-9]/.test(parts[3]?.slice(2) ?? '')) return undefined;
     const cents = toCents(`${parts[1]}${parts[2] || '0'}.${(parts[3] ?? '').padEnd(2, '0').slice(0, 2)}`);
     // Chase card exports can express debt as a positive balance owed.
-    return { asOf: date, amountMinor: statement.card && cents > 0 ? -cents : cents };
+    return { asOf: date, amountMinor: statement.card && cents > 0 && !isTargetQfx(statement.text) ? -cents : cents };
   } catch {
     return undefined;
   }
@@ -173,7 +179,23 @@ export async function parseStatement(contents: Buffer, extension: string): Promi
   }
 }
 
-export const readChaseStatement: StatementReader<ImportRow> = async (contents, extension) => ({
-  rows: await parseStatement(contents, extension),
-  balance: readStatementBalance(contents, extension),
-});
+export const readChaseStatement: StatementReader<ImportRow> = async (contents, extension) => {
+  if (extension !== '.csv' && isTargetQfx(contents.toString('latin1')))
+    throw new InvalidStatement('Statement bank conflicts with the selected alias.');
+  const rows = await parseStatement(contents, extension);
+  if (extension !== '.csv' && rows.some(row => isTargetFitId(row.imported_id)))
+    throw new InvalidStatement('Statement bank conflicts with the selected alias.');
+  return { rows, balance: readStatementBalance(contents, extension) };
+};
+
+export const readTargetStatement: StatementReader<ImportRow> = async (contents, extension) => {
+  const account = ofxStatement(contents);
+  if (!account.card || !account.last4)
+    throw new InvalidStatement('Expected a Target credit-card statement with an account identifier.');
+  if (!isTargetQfx(account.text))
+    throw new InvalidStatement('Statement bank conflicts with the selected alias.');
+  const rows = await parseStatement(contents, extension);
+  if (rows.some(row => !isTargetFitId(row.imported_id)))
+    throw new InvalidStatement('Statement has an invalid Target FITID.');
+  return { rows, balance: readStatementBalance(contents, extension) };
+};

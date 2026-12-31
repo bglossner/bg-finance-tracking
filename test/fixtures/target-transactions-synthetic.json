@@ -1,0 +1,46 @@
+{
+  "responseCode": "success",
+  "reasonCode": "success",
+  "pagination": null,
+  "transactions": [
+    {
+      "transactionAmount": 1.23,
+      "description": "Imaginary purchase & <sample>",
+      "merchantDescription": "Imaginary Café & <sample> \"quote\" 'test'",
+      "postDate": "2026-01-03",
+      "transactionDate": "2026-01-02",
+      "transactionId": "fake-sale",
+      "transactionCode": { "display": "Sale" },
+      "transactionAccountNumber": { "maskedValue": "XXXX0009" }
+    },
+    {
+      "transactionAmount": -2.34,
+      "description": "Imaginary payment",
+      "postDate": "2026-01-04",
+      "transactionDate": "2026-01-04",
+      "transactionId": "fake-payment",
+      "transactionCode": { "display": "Payment" },
+      "transactionAccountNumber": { "maskedValue": "XXXX0008" }
+    },
+    {
+      "transactionAmount": 0.12,
+      "description": "Imaginary interest",
+      "postDate": "2026-01-05",
+      "transactionId": "0",
+      "transactionCode": { "display": "Interest" }
+    },
+    {
+      "transactionAmount": 0.12,
+      "description": "Imaginary interest",
+      "postDate": "2026-01-05",
+      "transactionId": "0",
+      "transactionCode": { "display": "Interest" }
+    },
+    {
+      "transactionAmount": 0.23,
+      "description": "Imaginary interest adjustment",
+      "postDate": "2026-01-05",
+      "transactionCode": { "display": "Interest" }
+    }
+  ]
+}

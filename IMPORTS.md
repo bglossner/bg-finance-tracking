@@ -6,7 +6,7 @@ Run these commands from the checkout on the WSL machine set up in
 ## Set up each account once
 
 Edit `$BGFIN_REAL_ROOT/config/accounts.json`. Add one alias for each open
-Actual account. Replace `XXXX`, `YYYY`, `ZZZZ` or `WWWW` in `last4` and
+Actual account. Replace `XXXX`, `YYYY`, `ZZZZ`, `WWWW` or `VVVV` in `last4` and
 `filename` with the account's four digits.
 
 ```json
@@ -14,23 +14,24 @@ Actual account. Replace `XXXX`, `YYYY`, `ZZZZ` or `WWWW` in `last4` and
   "chase-checking": { "bank": "chase", "actualAccount": "<Chase Actual ID>", "last4": "XXXX", "filename": "ChaseXXXX_Activity*.[qQ][fF][xX]" },
   "sofi-checking": { "bank": "sofi", "actualAccount": "<SoFi Actual ID>", "last4": "YYYY", "filename": "SoFiYYYY_Activity*.[cC][sS][vV]" },
   "bofa-deposit": { "bank": "bofa", "family": "deposit", "actualAccount": "<BofA deposit Actual ID>", "last4": "ZZZZ", "filename": "BofAZZZZ_Activity*.[cC][sS][vV]" },
-  "bofa-card": { "bank": "bofa", "family": "card", "actualAccount": "<BofA card Actual ID>", "last4": "WWWW", "filename": "BofAWWWW_Activity*.[cC][sS][vV]" }
+  "bofa-card": { "bank": "bofa", "family": "card", "actualAccount": "<BofA card Actual ID>", "last4": "WWWW", "filename": "BofAWWWW_Activity*.[cC][sS][vV]" },
+  "target-card": { "bank": "target", "actualAccount": "<Target Actual ID>", "last4": "VVVV", "filename": "TargetVVVV_Activity*.[qQ][fF][xX]" }
 }
 ```
 
 - **Alias** is the folder name, such as `bofa-card`. Start it with a letter or digit. Use letters, digits, hyphens and underscores. Keep account details out of aliases.
 - **actualAccount** is the ID from the account URL in Actual, or its unique open account name. Use a different account for each alias.
 - **bank** selects the file format and defaults to `chase`. **family** checks whether a BofA CSV is a deposit or card export.
-- **last4** is the bank account's four-digit suffix. The importer checks it against Chase QFX. **filename** is the case-sensitive pattern for automatic routing. The bracketed letters accept either case in the extension.
+- **last4** is the bank account's four-digit suffix. The importer checks it against QFX account IDs. **filename** is the case-sensitive pattern for automatic routing. The bracketed letters accept either case in the extension.
 
 ## Drop, import, check
 
-1. Use Chase **QFX**, SoFi **CSV**, or BofA **CSV**. Put a file directly in
+1. Use Chase or Target **QFX**, SoFi **CSV**, or BofA **CSV**. Put a file directly in
    `$BGFIN_REAL_ROOT/intake/inbox/` if its name matches the configured pattern.
-   Chase QFX can also route by account suffix when exactly one alias matches.
+   QFX can also route by account suffix when exactly one alias matches.
    For bank-native CSVs and files with ambiguous names or suffixes, put the file
    in `$BGFIN_REAL_ROOT/intake/inbox/<alias>/`. Create that directory with
-   `mkdir -m 700`. Chase QFX must still agree with the alias when it has an account ID.
+   `mkdir -m 700`. QFX must still agree with the alias when it has an account ID.
 2. Copy with an extra `.part` suffix, such as `download.csv.part`. After copying,
    rename it to its final name. Wait at least 10 seconds after the last write
    unless `BGFIN_MIN_FILE_AGE_SECONDS` in `config/actual.env` sets another interval.

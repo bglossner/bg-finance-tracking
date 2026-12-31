@@ -90,7 +90,7 @@ test('mounts only on the signed-in BofA overview with no privileged userscript a
     `// @match        ${origin}/accounts-home/`, `// @match        ${origin}/accounts-home/?*`,
   ]);
   assert.match(generated, /^\/\/ @grant\s+none$/m);
-  assert.match(generated, /^\/\/ @version\s+1\.1\.4$/m);
+  assert.match(generated, /^\/\/ @version\s+1\.1\.5$/m);
   assert.match(generated, /^\/\/ @noframes$/m);
   assert.doesNotMatch(generated, /^\/\/ @connect\b/m);
   assert.deepEqual(Array.from(bofaAdapter.origins), [origin]);
@@ -272,6 +272,10 @@ test('uses at most 40 pages and accepts coverage established on page 40', async 
   const bounded = depositPages(pages);
   assert.deepEqual({ ...await bofaAdapter.fetchDownload(bounded, deposit, from, to) }, { reason: 'pagination-limit' });
   assert.equal(bounded.requests.length, 40);
+  pages[39].pagingRules = {};
+  const exhausted = depositPages(pages);
+  assert.equal(await bofaAdapter.fetchDownload(exhausted, deposit, from, to), null);
+  assert.equal(exhausted.requests.length, 40);
   pages[39] = extendedActivity([
     completed('01/02/2026', 'Imaginary start-day posting', 1, 2), completed('01/01/2026', 'Imaginary earlier posting', 1, 1),
   ], { next: 'fake-cursor-unread' });
@@ -279,6 +283,80 @@ test('uses at most 40 pages and accepts coverage established on page 40', async 
   const csv = await (await bofaAdapter.fetchDownload(complete, deposit, from, to)).text();
   assert.match(csv, /Imaginary start-day posting/);
   assert.equal(complete.requests.length, 40);
+});
+
+test('merges both ordered deposit lists on initial and continuation pages', async () => {
+  const { bofaAdapter } = load();
+  const first = activity([completed('01/06/2026', 'Imaginary first posting', 1, 6)], { next: 'fake-next' });
+  first.payload.extendedTransactions = { transactions: [completed('01/05/2026', 'Imaginary second posting', 1, 5)] };
+  const later = extendedActivity([completed('01/01/2026', 'Imaginary older posting', 1, 1)], {
+    depositActivity: activity([completed('01/03/2026', 'Imaginary third posting', 1, 3)]).payload.depositActivity,
+  });
+  const csv = await (await bofaAdapter.fetchDownload(depositPages([first, later]), deposit, from, to)).text();
+  assert.match(csv, /Imaginary first posting[^]*Imaginary second posting[^]*Imaginary third posting/);
+  assert.doesNotMatch(csv, /Imaginary older posting/);
+
+  first.payload.extendedTransactions.transactions.push(completed('01/06/2026', 'Imaginary misordered posting', 1, 5));
+  assert.deepEqual({ ...await bofaAdapter.fetchDownload(depositPages([first]), deposit, from, to) },
+    { reason: 'activity-order' });
+});
+
+test('treats empty paging as terminal and still requires an older posting for coverage', async () => {
+  const { bofaAdapter } = load();
+  const page = activity([completed('01/03/2026', 'Imaginary posting', 1, 2)]);
+  page.pagingRules = {};
+  assert.equal(await bofaAdapter.fetchDownload(depositPages([page]), deposit, from, to), null);
+  page.payload.depositActivity.transactionList.transactions.push(completed('01/01/2026', 'Imaginary older posting', 1, 1));
+  const context = depositPages([page]);
+  assert.match(await (await bofaAdapter.fetchDownload(context, deposit, from, to)).text(), /Imaginary posting/);
+  assert.equal(context.requests.length, 1);
+});
+
+test('overlap does not add a third copy of two identical blank-token postings', async () => {
+  const { bofaAdapter } = load();
+  const known = completed('01/03/2026', 'Imaginary tokened posting', 1, 3, 'fake-known');
+  const blank = completed('01/03/2026', 'Imaginary blank-token posting', 1, 3);
+  const page = activity([known, blank, blank, completed('01/01/2026', 'Imaginary older posting', 1, 1)]);
+  page.payload.extendedTransactions = { transactions: [known, { ...blank, amount: { amount: '1.00' } }] };
+  const csv = await (await bofaAdapter.fetchDownload(depositPages([page]), deposit, from, to)).text();
+  assert.equal(csv.match(/Imaginary tokened posting/g)?.length, 1);
+  assert.equal(csv.match(/Imaginary blank-token posting/g)?.length, 2);
+});
+
+test('matches a tokenless copy without collapsing distinct tokens', async () => {
+  const { bofaAdapter } = load();
+  const blank = completed('01/03/2026', 'Imaginary matching posting', 1, 3);
+  const one = { ...blank, transactionToken: 'fake-known-one' };
+  const two = { ...blank, transactionToken: 'fake-known-two' };
+  const older = completed('01/01/2026', 'Imaginary older posting', 1, 1);
+  for (const [listed, extended, count] of [[[blank], [one], 1], [[one], [blank], 1], [[one], [two], 2]]) {
+    const page = activity([...listed, older]);
+    page.payload.extendedTransactions = { transactions: extended };
+    const csv = await (await bofaAdapter.fetchDownload(depositPages([page]), deposit, from, to)).text();
+    assert.equal(csv.match(/Imaginary matching posting/g)?.length, count);
+  }
+});
+
+test('keeps identical-looking rows separated by a shared token', async () => {
+  const { bofaAdapter } = load();
+  const credit = completed('01/03/2026', 'Imaginary repeated credit', 10, 100);
+  const shared = completed('01/03/2026', 'Imaginary shared debit', -10, 90, 'fake-shared');
+  const older = completed('01/01/2026', 'Imaginary older posting', 1, 90);
+  const page = activity([credit, shared, older]);
+  page.payload.extendedTransactions = { transactions: [shared, { ...credit, transactionToken: 'fake-distinct' }] };
+  const csv = await (await bofaAdapter.fetchDownload(depositPages([page]), deposit, from, to)).text();
+  assert.match(csv, /Imaginary repeated credit[^]*Imaginary shared debit[^]*Imaginary repeated credit/);
+  assert.equal(csv.match(/Imaginary repeated credit/g)?.length, 2);
+});
+
+test('refuses partial tokenless overlap without enough ordering evidence', async () => {
+  const { bofaAdapter } = load();
+  const shared = completed('01/03/2026', 'Imaginary possible overlap', 1, 3);
+  const page = activity([shared, completed('01/03/2026', 'Imaginary listed posting', 1, 2),
+    completed('01/01/2026', 'Imaginary older posting', 1, 1)]);
+  page.payload.extendedTransactions = { transactions: [shared, completed('01/03/2026', 'Imaginary extended posting', 1, 2)] };
+  assert.deepEqual({ ...await bofaAdapter.fetchDownload(depositPages([page]), deposit, from, to) },
+    { reason: 'transaction-conflict' });
 });
 
 test('rejects a mismatched account, conflicting transaction or malformed later page', async () => {
@@ -297,7 +375,7 @@ test('rejects a mismatched account, conflicting transaction or malformed later p
     [{ ...extendedActivity([]), pagingRules: { unknownToken: 'fake-cursor' } }, 'invalid-activity'],
     [{ ...extendedActivity([]), pagingRules: null }, 'invalid-activity'],
     [extendedActivity({ transaction }), 'invalid-activity'],
-    [activity([transaction]), 'invalid-activity'],
+    [{ ...extendedActivity([]), payload: {}, pagingRules: { pagingNextPageItemToken: 'fake-extra' } }, 'invalid-activity'],
     [extendedActivity([{ ...transaction, formattedPostedDate: '02/30/2026' }]), 'invalid-activity'],
   ]) {
     const context = depositPages([first, later]);

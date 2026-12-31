@@ -2,7 +2,7 @@
 
 ## Install the bank launcher
 
-1. In Tampermonkey, choose **Create a new script**, paste the full [bank launcher](bank-launcher.user.js), save it, and make sure it is enabled. The launcher also works with Greasemonkey 4 in Firefox.
+1. In Tampermonkey, choose **Create a new script**, paste the full [bank launcher](bank-launcher.user.js), save it, and make sure it is enabled. The launcher also works with Greasemonkey 4.11 or later in Firefox.
 2. Open the [Google homepage](https://www.google.com/) in a normal tab. From the userscript manager's menu, select **Open all bank import sites**. Chase, SoFi and Bank of America open in background tabs. Chrome's built-in new-tab page cannot run userscripts.
 3. Use the browser's password manager to sign in. The launcher never reads or enters credentials. Install the individual bank scripts below to download statements.
 

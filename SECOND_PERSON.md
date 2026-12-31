@@ -11,8 +11,11 @@ VMs with their own Docker daemons.
 1. In the second person's browser profile, open the existing Actual server
    and sign in with its server password. Open the budget file list and choose
    **Create new file**. Give the file a distinct name and create an Actual
-   account for each of that person's bank accounts. Copy the new file's
-   **Sync ID** from **Settings > Advanced**. Actual 26.11 supports multiple
+   account for each of that person's bank accounts. Start at zero for
+   accounts whose statements supply a ledger balance. For BofA cards, enter
+   any opening debt as of the cutoff manually and reconcile those cards in
+   Actual. Copy the new file's **Sync ID** from **Settings > Advanced**.
+   Actual 26.11 supports multiple
    files on one server. [Actual sync guide](https://github.com/actualbudget/actual/blob/v26.11.0/packages/docs/docs/getting-started/sync.md#getting-started) · [Actual API setup](https://github.com/actualbudget/actual/blob/v26.11.0/packages/docs/docs/api/index.md#connecting-to-a-remote-server)
 2. Install the [bank userscripts](userscripts/README.md) in that profile.
    Have each person sign in with their own bank logins. Bank sessions,
@@ -23,7 +26,7 @@ VMs with their own Docker daemons.
    setup already created the parent directory.
 
    ```bash
-   export BGFIN_REAL_ROOT="$HOME/.local/share/bg-finance-tracking/second"
+   export BGFIN_REAL_ROOT="$(realpath -m -- "$HOME/.local/share/bg-finance-tracking/second")"
    mkdir -m 700 "$BGFIN_REAL_ROOT" &&
      install -d -m 700 "$BGFIN_REAL_ROOT/config" "$BGFIN_REAL_ROOT/intake" "$BGFIN_REAL_ROOT/intake/inbox" &&
      install -m 600 ops/real/actual.env.example "$BGFIN_REAL_ROOT/config/actual.env" &&
@@ -31,8 +34,8 @@ VMs with their own Docker daemons.
    ```
 
 4. Edit the second root's `config/accounts.json` and remove unused aliases.
-   Match each export to the corresponding account ID from the **second**
-   budget and set the bank, suffix and filename glob for each alias.
+   Use a distinct account ID from the **second** budget for each alias
+   and set its bank, suffix and filename glob.
    In the second root's `config/actual.env`, fill in `ACTUAL_SERVER_PASSWORD`
    with the shared server password, `ACTUAL_BUDGET_SYNC_ID` with the second
    budget's Sync ID, and `BGFIN_HISTORY_CUTOFF` with the first export date.
@@ -68,19 +71,24 @@ VMs with their own Docker daemons.
 
 In WSL, save the following as `~/.local/bin/bgfin-second-scheduled` and run
 `chmod 700 ~/.local/bin/bgfin-second-scheduled`. Run `mkdir -p ~/.local/bin`
-first if needed. Adjust the checkout path or health-check port if the existing
-server uses a different one.
+first if needed. Adjust the checkout path, original server root and port to
+match the existing setup. The launcher can start the shared server after WSL
+has stopped, using the original root for server setup and the second root
+for imports.
 
 ```bash
 #!/bin/bash -p
 set -euo pipefail
 export PATH=/usr/bin:/bin
-second_root="$HOME/.local/share/bg-finance-tracking/second"
+unset DOCKER_CONTEXT
+original_root="$(realpath -e -- "$HOME/.local/share/bg-finance-tracking/real")"
+second_root="$(realpath -e -- "$HOME/.local/share/bg-finance-tracking/second")"
 cd "$HOME/github/bg-finance-tracking"
-if ! timeout 60 bash -c 'until curl -fsS --max-time 2 http://127.0.0.1:5007/health >/dev/null 2>&1; do sleep 2; done'; then
-  echo 'Start the shared Actual server before importing.' >&2
+if ! timeout 60 bash -c 'until docker -H unix:///var/run/docker.sock info >/dev/null 2>&1; do sleep 2; done'; then
+  echo 'Docker socket unavailable after 60 seconds.' >&2
   exit 1
 fi
+BGFIN_REAL_ROOT="$original_root" BGFIN_REAL_PORT=5007 ops/real/setup.sh
 export BGFIN_DATA_DIR="$second_root/intake"
 export BGFIN_ENV_FILE="$second_root/config/actual.env"
 exec ops/schedule/run-import.sh
@@ -88,10 +96,10 @@ exec ops/schedule/run-import.sh
 
 Create **BGFin Second Import** using the
 [Windows scheduler settings](WINDOWS_SETUP.md#7-schedule-hourly-imports-from-windows).
-Use the same WSL distro and Linux user that own the import files. Keep the
-existing task to start Actual when WSL is down, and set the second task to run
-a few minutes later. Use the output of this command as the new task's arguments
-for `wsl.exe`, substituting the registered distro name if needed:
+Use the same WSL distro and Linux user that own the import files. Set the
+second task to run a few minutes apart from the first to reduce simultaneous
+server starts. Use the output of this command as the new task's arguments for
+`wsl.exe`, substituting the registered distro name if needed:
 
 ```bash
 printf -- '-d Ubuntu-24.04 -u %s -- /bin/bash -p "%s/.local/bin/bgfin-second-scheduled"\n' "$(id -un)" "$HOME"
@@ -101,8 +109,7 @@ On Linux with systemd, copy the [service and timer](ops/schedule) under a
 distinct name such as `bgfin-second-import`. Set
 `ExecStart=/bin/bash -p %h/.local/bin/bgfin-second-scheduled` and remove the
 two `Environment` lines since the launcher supplies the paths. Run the new
-task on demand first and check its result and the second intake log. If the
-server was down, start the existing stack before retrying.
+task on demand first and check its result and the second intake log.
 
 ### Privacy and backups
 

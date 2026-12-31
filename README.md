@@ -3,6 +3,8 @@
 A TypeScript importer for normalized transactions from downloaded statements.
 
 For day-to-day imports after setup, see [Import into the real budget](IMPORTS.md).
+See [Bank userscripts and launcher](userscripts/README.md) for browser installation
+and [Add a second person](SECOND_PERSON.md) for a separate budget and intake.
 
 Use Node.js 26.12.1 from `.nvmrc` and its bundled npm. On Linux, install Python 3.10+, `make`, and a C++20 toolchain for the API dependency’s native SQLite binding.
 On Amazon Linux 2 cloud desktops, run commands through mise, for example `mise exec node@26.12.1 -- npm ci`.

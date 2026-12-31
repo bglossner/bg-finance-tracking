@@ -10,6 +10,7 @@ The Chase script is version `1.1.1`. Its name, implicit namespace (the existing 
 | --- | --- |
 | `id`, `label` | Stable lowercase storage namespace and public bank display name. |
 | `origins`, `@match` | Exact HTTPS origins at runtime and narrow HTTPS dashboard matches in the metadata. Use `@grant none` and `@noframes`. Leave `@connect` and `@require` absent. |
+| `@launchUrl` | One fixed HTTPS dashboard or sign-in URL on an `@match` origin. The generator adds it to the bank launcher when it builds this adapter and strips the directive from the installed bank script. |
 | `isReadyPage(location)` | Return whether the signed-in export page is ready. The core also checks the exact origin and top-level window. |
 | `listAccounts(ctx)` | Return `{ key, id, family, last4, label }` per eligible account. Use a stable, non-identifying `key` unique to the account within the bank. Where the bank supplies only a stable ID, use `hashAccountKey(id, salt)` with a fixed adapter-specific salt. Keep identifiers in memory and use masked labels drawn from known account types. |
 | `getSessionToken(ctx, account)` | Optional. Obtain any required token for each attempt. Recheck account eligibility when the bank needs fresh account data. Keep tokens in memory. |

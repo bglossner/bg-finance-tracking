@@ -3,6 +3,7 @@
 // @description  TODO Describe the export format and dashboard.
 // @version      0.1.0
 // TODO Add an exact HTTPS @match for each supported dashboard.
+// TODO Add one fixed HTTPS @launchUrl on a matched origin.
 // @grant        none
 // @noframes
 // @run-at       document-idle

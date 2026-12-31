@@ -4,6 +4,7 @@
 // @version      1.1.4
 // @match        https://secure.bankofamerica.com/accounts-home/
 // @match        https://secure.bankofamerica.com/accounts-home/?*
+// @launchUrl    https://secure.bankofamerica.com/accounts-home/
 // @grant        none
 // @noframes
 // @run-at       document-idle

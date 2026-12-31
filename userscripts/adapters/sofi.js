@@ -3,6 +3,7 @@
 // @description  Download checking and savings activity from the signed-in SoFi dashboard.
 // @version      1.0.2
 // @match        https://www.sofi.com/my/banking/accounts/
+// @launchUrl    https://www.sofi.com/my/banking/accounts/
 // @grant        none
 // @noframes
 // @run-at       document-idle

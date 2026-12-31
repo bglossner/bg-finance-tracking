@@ -158,8 +158,7 @@
       throw new InvalidCsv("BofA deposit activity has an invalid paging state.");
     if (next && extended == null && listed == null)
       throw new InvalidCsv("BofA deposit activity has an unfamiliar shape.");
-    const lists = continued ? [extended, listed] : [listed, extended];
-    return { next, lists: lists.map(list => list ?? []) };
+    return { next, lists: [extended ?? [], listed ?? []] };
   }
 
   function depositPosting(transaction, account, continued) {
@@ -187,20 +186,32 @@
     return { date, cells, content };
   }
 
+  function possibleDepositCopy(row, copy) {
+    return row.content === copy.content && (!row.token || !copy.token);
+  }
+
+  function depositListsOverlap(first, second) {
+    return first.some(row => second.some(copy => possibleDepositCopy(row, copy)));
+  }
+
   function mergeDepositCopies(first, second) {
     if (!first.length || !second.length) return [...first, ...second];
     const [longer, shorter] = first.length >= second.length ? [first, second] : [second, first];
-    const matches = (row, copy) => row.content === copy.content && (!row.token || !copy.token);
     let matched = 0;
-    const merged = longer.map(row => {
+    const merged = [...longer];
+    for (const [index, row] of longer.entries()) {
       const copy = shorter[matched];
-      if (!copy || !matches(row, copy)) return row;
+      if (!copy) break;
+      if (!possibleDepositCopy(row, copy)) continue;
+      // An earlier-page token does not establish that a tokenless row here
+      // is already exported.
+      if (row.seen || copy.seen) return null;
       matched++;
-      return copy.token ? { ...row, token: copy.token } : row;
-    });
+      if (copy.token) merged[index] = { ...row, token: copy.token };
+    }
     if (matched === shorter.length) return merged;
     // A partial, unanchored overlap does not establish which copies to count.
-    return first.some(row => second.some(copy => matches(row, copy))) ? null : [...first, ...second];
+    return depositListsOverlap(first, second) ? null : [...first, ...second];
   }
 
   function mergeDepositDay(first, second) {
@@ -212,8 +223,13 @@
       const match = secondByToken.get(row.token);
       if (match === undefined) continue;
       if (match < secondStart) return null;
-      // Shared tokens fix the relative position of otherwise identical rows.
-      const before = mergeDepositCopies(first.slice(firstStart, index), second.slice(secondStart, match));
+      const firstBefore = first.slice(firstStart, index);
+      const secondBefore = second.slice(secondStart, match);
+      // Competing normalized copies on opposite sides of an anchor cannot
+      // be safely distinguished using the posting date alone.
+      if (depositListsOverlap(firstBefore, second.slice(match + 1)) ||
+          depositListsOverlap(secondBefore, first.slice(index + 1))) return null;
+      const before = mergeDepositCopies(firstBefore, secondBefore);
       if (!before) return null;
       merged.push(...before, row);
       firstStart = index + 1;
@@ -259,7 +275,7 @@
           }
           if (!date) continue;
           const day = byDate.get(date) ?? [[], []];
-          day[source].push({ ...posting, token });
+          day[source].push({ ...posting, token, seen: byToken.has(token) });
           byDate.set(date, day);
         }
       }

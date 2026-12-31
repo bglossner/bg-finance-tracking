@@ -337,16 +337,44 @@ test('matches a tokenless copy without collapsing distinct tokens', async () => 
   }
 });
 
-test('keeps identical-looking rows separated by a shared token', async () => {
+test('retains the installed extended-first order for disjoint same-day lists', async () => {
   const { bofaAdapter } = load();
-  const credit = completed('01/03/2026', 'Imaginary repeated credit', 10, 100);
+  const newest = completed('01/03/2026', 'Imaginary newest posting', 10, 30, 'fake-newest');
+  const middle = completed('01/03/2026', 'Imaginary middle posting', 10, 20, 'fake-middle');
+  const oldest = completed('01/03/2026', 'Imaginary oldest posting', 10, 10, 'fake-oldest');
+  const earlier = completed('01/01/2026', 'Imaginary earlier posting', 1, 1);
+  const page = activity([middle, oldest, earlier]);
+  page.payload.extendedTransactions = { transactions: [newest] };
+  const csv = await (await bofaAdapter.fetchDownload(depositPages([page]), deposit, from, to)).text();
+  assert.match(csv, /Imaginary newest posting[^]*Imaginary middle posting[^]*Imaginary oldest posting/);
+});
+
+test('refuses competing tokenless copies across a shared posting', async () => {
+  const { bofaAdapter } = load();
+  const twin = completed('01/03/2026', 'Imaginary repeated posting', 10, 100);
   const shared = completed('01/03/2026', 'Imaginary shared debit', -10, 90, 'fake-shared');
   const older = completed('01/01/2026', 'Imaginary older posting', 1, 90);
-  const page = activity([credit, shared, older]);
-  page.payload.extendedTransactions = { transactions: [shared, { ...credit, transactionToken: 'fake-distinct' }] };
-  const csv = await (await bofaAdapter.fetchDownload(depositPages([page]), deposit, from, to)).text();
-  assert.match(csv, /Imaginary repeated credit[^]*Imaginary shared debit[^]*Imaginary repeated credit/);
-  assert.equal(csv.match(/Imaginary repeated credit/g)?.length, 2);
+  const page = activity([twin, twin, shared, older]);
+  page.payload.extendedTransactions = { transactions: [shared, twin] };
+  assert.deepEqual({ ...await bofaAdapter.fetchDownload(depositPages([page]), deposit, from, to) },
+    { reason: 'transaction-conflict' });
+});
+
+test('does not drop a tokenless occurrence when a previous-page token might match', async () => {
+  const { bofaAdapter } = load();
+  const credit = completed('01/03/2026', 'Imaginary repeated credit', 10, 100, 'fake-credit');
+  const debit = completed('01/03/2026', 'Imaginary repeated debit', -10, 90, 'fake-debit');
+  const earlier = completed('01/01/2026', 'Imaginary earlier posting', 1, 90);
+  const first = activity([credit, debit], { next: 'fake-next-page' });
+  const later = extendedActivity([credit], {
+    depositActivity: activity([debit, { ...credit, transactionToken: undefined }, earlier]).payload.depositActivity,
+  });
+  const result = await bofaAdapter.fetchDownload(depositPages([first, later]), deposit, from, to);
+  if (result instanceof Response) {
+    assert.equal((await result.text()).match(/Imaginary repeated credit/g)?.length, 2);
+  } else {
+    assert.deepEqual({ ...result }, { reason: 'transaction-conflict' });
+  }
 });
 
 test('refuses partial tokenless overlap without enough ordering evidence', async () => {

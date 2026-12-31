@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bank of America CSV downloads
 // @description  Download posted Bank of America activity as CSV from the signed-in account overview.
-// @version      1.1.4
+// @version      1.1.5
 // @match        https://secure.bankofamerica.com/accounts-home/
 // @match        https://secure.bankofamerica.com/accounts-home/?*
 // @grant        none
@@ -1091,17 +1091,21 @@
       if (identifier.adx !== account.id || lastFour(identifier.formattedAccountNumber) !== account.last4)
         return { reason: "wrong-account" };
     }
-    const transactions = [...(response?.payload?.extendedTransactions?.transactions ?? []), ...(activity?.transactionList?.transactions ?? [])];
+    const extended = response?.payload?.extendedTransactions?.transactions;
+    const listed = activity?.transactionList?.transactions;
     const paging = response?.pagingRules;
-    if (!Array.isArray(transactions) || !paging || typeof paging !== "object" || Array.isArray(paging))
+    if (!paging || typeof paging !== "object" || Array.isArray(paging) ||
+        [extended, listed].some(list => list != null && !Array.isArray(list)))
       throw new InvalidCsv("BofA deposit activity has an unfamiliar shape.");
-    const emptyPaging = Object.entries(paging).length === 0;
-    if (!Object.hasOwn(paging, "pagingNextPageItemToken") && !emptyPaging)
+    const emptyPaging = Object.keys(paging).length === 0;
+    if (!emptyPaging && !Object.hasOwn(paging, "pagingNextPageItemToken"))
       throw new InvalidCsv("BofA deposit activity has an unfamiliar paging state.");
-    const next = paging.pagingNextPageItemToken;
-    if (!emptyPaging && next !== null && next !== "" && !hasToken(next))
+    const next = emptyPaging ? null : paging.pagingNextPageItemToken;
+    if (next !== null && next !== "" && !hasToken(next))
       throw new InvalidCsv("BofA deposit activity has an invalid paging state.");
-    return { next, transactions };
+    if (next && extended == null && listed == null)
+      throw new InvalidCsv("BofA deposit activity has an unfamiliar shape.");
+    return { next, lists: [extended ?? [], listed ?? []] };
   }
 
   function depositPosting(transaction, account, continued) {
@@ -1129,6 +1133,59 @@
     return { date, cells, content };
   }
 
+  function possibleDepositCopy(row, copy) {
+    return row.content === copy.content && (!row.token || !copy.token);
+  }
+
+  function depositListsOverlap(first, second) {
+    return first.some(row => second.some(copy => possibleDepositCopy(row, copy)));
+  }
+
+  function mergeDepositCopies(first, second) {
+    if (!first.length || !second.length) return [...first, ...second];
+    const [longer, shorter] = first.length >= second.length ? [first, second] : [second, first];
+    let matched = 0;
+    const merged = [...longer];
+    for (const [index, row] of longer.entries()) {
+      const copy = shorter[matched];
+      if (!copy) break;
+      if (!possibleDepositCopy(row, copy)) continue;
+      // An earlier-page token does not establish that a tokenless row here
+      // is already exported.
+      if (row.seen || copy.seen) return null;
+      matched++;
+      if (copy.token) merged[index] = { ...row, token: copy.token };
+    }
+    if (matched === shorter.length) return merged;
+    // A partial, unanchored overlap does not establish which copies to count.
+    return depositListsOverlap(first, second) ? null : [...first, ...second];
+  }
+
+  function mergeDepositDay(first, second) {
+    const secondByToken = new Map(second.flatMap(({ token }, index) => token ? [[token, index]] : []));
+    const merged = [];
+    let firstStart = 0;
+    let secondStart = 0;
+    for (const [index, row] of first.entries()) {
+      const match = secondByToken.get(row.token);
+      if (match === undefined) continue;
+      if (match < secondStart) return null;
+      const firstBefore = first.slice(firstStart, index);
+      const secondBefore = second.slice(secondStart, match);
+      // Competing normalized copies on opposite sides of an anchor cannot
+      // be safely distinguished using the posting date alone.
+      if (depositListsOverlap(firstBefore, second.slice(match + 1)) ||
+          depositListsOverlap(secondBefore, first.slice(index + 1))) return null;
+      const before = mergeDepositCopies(firstBefore, secondBefore);
+      if (!before) return null;
+      merged.push(...before, row);
+      firstStart = index + 1;
+      secondStart = match + 1;
+    }
+    const tail = mergeDepositCopies(first.slice(firstStart), second.slice(secondStart));
+    return tail ? [...merged, ...tail] : null;
+  }
+
   async function downloadDeposits(ctx, account, from, to, buildRequest) {
     const rows = [];
     const requested = new Set();
@@ -1138,28 +1195,48 @@
     for (let page = 0; page < depositPageLimit; page++) {
       const response = await requestOk(ctx, buildRequest(account, from, to, startingToken));
       const continued = startingToken !== undefined;
-      const { next, transactions, reason } = readDepositPage(await readJson(response, InvalidCsv), account, continued);
+      const { next, lists, reason } = readDepositPage(await readJson(response, InvalidCsv), account, continued);
       if (reason) return { reason };
       if (next && requested.has(next)) return { reason: "pagination-loop" };
-      for (const transaction of transactions) {
-        const posting = depositPosting(transaction, account, continued);
-        if (posting.reason) return { reason: posting.reason };
-        const { date, cells, content } = posting;
-        if (date) {
-          if (previousDate && date > previousDate) return { reason: "activity-order" };
-          previousDate = date;
-        }
-        const token = transaction.transactionToken;
-        if (token != null && token !== "") {
-          if (!hasToken(token)) throw new InvalidCsv("BofA transaction has an invalid token.");
-          if (byToken.has(token)) {
-            if (byToken.get(token) !== content) return { reason: "transaction-conflict" };
-            continue;
+      const pageTokens = new Map();
+      const byDate = new Map();
+      for (const [source, transactions] of lists.entries()) {
+        const listTokens = new Set();
+        let lastDate;
+        for (const transaction of transactions) {
+          const posting = depositPosting(transaction, account, continued);
+          if (posting.reason) return { reason: posting.reason };
+          const { date, content } = posting;
+          if (date) {
+            if (lastDate && date > lastDate) return { reason: "activity-order" };
+            lastDate = date;
           }
-          byToken.set(token, content);
+          const token = transaction.transactionToken;
+          if (token != null && token !== "") {
+            if (!hasToken(token)) throw new InvalidCsv("BofA transaction has an invalid token.");
+            const existing = pageTokens.get(token) ?? byToken.get(token);
+            if (existing !== undefined && existing !== content) return { reason: "transaction-conflict" };
+            pageTokens.set(token, content);
+            if (listTokens.has(token)) continue;
+            listTokens.add(token);
+          }
+          if (!date) continue;
+          const day = byDate.get(date) ?? [[], []];
+          day[source].push({ ...posting, token, seen: byToken.has(token) });
+          byDate.set(date, day);
         }
-        if (date && date >= from && date <= to) rows.push(cells);
       }
+      for (const date of [...byDate.keys()].sort().reverse()) {
+        if (previousDate && date > previousDate) return { reason: "activity-order" };
+        previousDate = date;
+        if (date < from || date > to) continue;
+        const merged = mergeDepositDay(...byDate.get(date));
+        if (!merged) return { reason: "transaction-conflict" };
+        for (const { cells, token } of merged) {
+          if (!byToken.has(token)) rows.push(cells);
+        }
+      }
+      for (const [token, content] of pageTokens) byToken.set(token, content);
 
       // A page can split the inclusive start day. Exhausting the activity feed
       // alone does not establish that the feed includes the account's full history.

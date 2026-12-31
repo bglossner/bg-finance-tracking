@@ -59,14 +59,17 @@ storage, indexed by an account hash.
 4. Configure a private `"bank": "bofa"` alias for each account with the matching `deposit` or `card` family. Drop completed files into the inbox and run `ops/real/import.sh`. Check the balance result for deposits and reconcile cards manually. [Windows setup](../WINDOWS_SETUP.md#6-drop-bank-exports-weekly)
 
 For an existing installation, replace the source in the same Tampermonkey entry
-with version `1.1.4` and save. Confirmed dates carry forward.
+with version `1.1.5` and save. Confirmed dates carry forward.
 
 The script follows BofA deposit activity pages and writes completed postings
 and their running balances in the selected date range. It verifies newest-first
 posting dates within and across fetched pages and stops once a completed
 posting predates the selected start date. This allows the complete start day
 to span multiple pages. Each posting on a continuation page must identify
-the selected account. Matching copies with the same transaction token appear once.
+the selected account. The script reads both activity lists on each page and treats empty paging rules
+as the end of the feed. Matching activity appears once across the two lists.
+The script refuses a partial overlap when the order cannot establish which
+copies to count.
 
 If the feed ends before reaching an earlier posting, the script declines the
 download because the API gives no independent proof of full account history.

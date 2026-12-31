@@ -1091,16 +1091,15 @@
       if (identifier.adx !== account.id || lastFour(identifier.formattedAccountNumber) !== account.last4)
         return { reason: "wrong-account" };
     }
-    const transactions = continued
-      ? response?.payload?.extendedTransactions?.transactions
-      : activity?.transactionList?.transactions;
+    const transactions = [...(response?.payload?.extendedTransactions?.transactions ?? []), ...(activity?.transactionList?.transactions ?? [])];
     const paging = response?.pagingRules;
     if (!Array.isArray(transactions) || !paging || typeof paging !== "object" || Array.isArray(paging))
       throw new InvalidCsv("BofA deposit activity has an unfamiliar shape.");
-    if (!Object.hasOwn(paging, "pagingNextPageItemToken"))
+    const emptyPaging = Object.entries(paging).length === 0;
+    if (!Object.hasOwn(paging, "pagingNextPageItemToken") && !emptyPaging)
       throw new InvalidCsv("BofA deposit activity has an unfamiliar paging state.");
     const next = paging.pagingNextPageItemToken;
-    if (next !== null && next !== "" && !hasToken(next))
+    if (!emptyPaging && next !== null && next !== "" && !hasToken(next))
       throw new InvalidCsv("BofA deposit activity has an invalid paging state.");
     return { next, transactions };
   }

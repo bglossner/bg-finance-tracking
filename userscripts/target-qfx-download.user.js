@@ -165,7 +165,7 @@
     for (const transaction of transactions) {
       const { postDate, description, merchantDescription, transactionAmount, transactionCode, transactionId } = transaction;
       const code = transactionCode?.display;
-      if (typeof description !== 'string' || !description.trim() || typeof code !== 'string' || !code.trim() ||
+      if (typeof description !== 'string' || !description.trim() || typeof code !== 'string' ||
           typeof transactionAmount !== 'string') throw new Error('Target returned an invalid posting.');
       const cents = targetSignedCents(transactionAmount);
       if (Math.abs(cents) >= 2 ** 46 * 100) throw new Error('Target posting amount exceeds the supported range.');
@@ -1045,7 +1045,8 @@
         if (transactions.some(({ postDate }) => postDate < from || postDate > to))
           return { reason: "outside-date-range" };
         const currentBalance = to === balanceDay && to === localToday() ? selected.balanceMinor : undefined;
-        const result = await targetQfx(transactions, selected.last4, from, to, currentBalance);
+        const filteredTransactions = transactions.filter((tr) => Math.abs(tr.transactionAmount) >= 0.0001);
+        const result = await targetQfx(filteredTransactions, selected.last4, from, to, currentBalance);
         if (result.reason) return result;
         return new Response(result.text, { headers: { "Content-Type": "application/x-ofx; charset=UTF-8" } });
       } catch {
